@@ -52,10 +52,11 @@ class GitRepository:
 
 	def run(self, *arguments: str) -> str:
 		command = ["git", *self.options, "-C", self.directory, *arguments]
-		result = subprocess.run(command, capture_output=True, text=True, timeout=TIMEOUT)
+		# Decode bytes ourselves: text=True turns "\r\n" into "\n", and a CRLF file then fails to apply
+		result = subprocess.run(command, capture_output=True, timeout=TIMEOUT)
 		if result.returncode != 0:
-			raise GitDiffError(f"git {arguments[0]} failed: {result.stderr.strip()}")
-		return result.stdout
+			raise GitDiffError(f"git {arguments[0]} failed: {result.stderr.decode().strip()}")
+		return result.stdout.decode()
 
 
 class GitDiffError(Exception):
