@@ -4,12 +4,22 @@
 import ipaddress
 
 import frappe
+import requests
 from frappe import _
 from frappe.model.document import Document
 
 from press.security.fail2ban import ignore_ips
 
 OPEN_STATUSES = ("Active", "Block Requested", "Unban Requested")
+SERVER_DOCTYPES = (
+	"Proxy Server",
+	"Server",
+	"Database Server",
+	"Log Server",
+	"Monitor Server",
+	"Registry Server",
+	"Bastion Server",
+)
 
 
 class FirewallBan(Document):
@@ -23,18 +33,43 @@ class FirewallBan(Document):
 
 		ban_until: DF.Datetime | None
 		banned_at: DF.Datetime | None
+		city: DF.Data | None
+		country: DF.Data | None
 		failures: DF.Int
 		forever: DF.Check
+		hostname: DF.Data | None
 		ip: DF.Data
+		network: DF.Data | None
 		rule: DF.Data | None
 		sample: DF.Code | None
-		server: DF.Data
+		server: DF.DynamicLink
+		server_type: DF.Link | None
+		sites: DF.SmallText | None
 		status: DF.Literal["Active", "Block Requested", "Unban Requested", "Unbanned", "Expired"]
 	# end: auto-generated types
 
 	def before_insert(self):
+		self.server_type = server_doctype(self.server)
 		if not self.rule:
 			self.request_block()
+
+	def after_insert(self):
+		frappe.enqueue_doc(self.doctype, self.name, "fetch_whois", queue="short", enqueue_after_commit=True)
+
+	@frappe.whitelist()
+	def fetch_whois(self):
+		"""Fill in who owns the IP: network, hostname, country and city."""
+		response = requests.get(f"https://ipinfo.io/{self.ip}/json", timeout=15)
+		response.raise_for_status()
+		info = response.json()
+		self.db_set(
+			{
+				"network": info.get("org"),
+				"hostname": info.get("hostname"),
+				"country": country_name(info.get("country")),
+				"city": info.get("city"),
+			}
+		)
 
 	def request_block(self):
 		"""A ban made in Press: the server blocks the IP forever on its next report."""
@@ -64,6 +99,7 @@ class FirewallBan(Document):
 			"ban_until": ban.get("ban_until"),
 			"failures": ban.get("failures") or 0,
 			"forever": int(bool(ban.get("forever"))),
+			"sites": ban.get("sites") or self.sites,
 		}
 		if self.status == "Block Requested":
 			values.update(
@@ -113,6 +149,7 @@ def upsert_ban(server: str, ban: dict):
 			"ban_until": ban.get("ban_until"),
 			"failures": ban.get("failures") or 0,
 			"sample": ban.get("sample"),
+			"sites": ban.get("sites"),
 		}
 	).insert(ignore_permissions=True)
 
@@ -146,3 +183,14 @@ def pending_unbans(server: str) -> list[dict]:
 
 def pending_blocks(server: str) -> list[dict]:
 	return frappe.get_all("Firewall Ban", {"server": server, "status": "Block Requested"}, ["ip"])
+
+
+def server_doctype(server: str) -> str | None:
+	"""The server doctype that has a record named `server`."""
+	return next((doctype for doctype in SERVER_DOCTYPES if frappe.db.exists(doctype, server)), None)
+
+
+def country_name(code: str | None) -> str | None:
+	if not code:
+		return None
+	return frappe.db.get_value("Country", {"code": code.lower()}, "name") or code

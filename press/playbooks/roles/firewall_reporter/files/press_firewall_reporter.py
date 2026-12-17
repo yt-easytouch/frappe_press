@@ -22,6 +22,7 @@ FAIL2BAN_DB = "/var/lib/fail2ban/fail2ban.sqlite3"
 MAX_READ_BYTES = 50 * 1024 * 1024
 MAX_EVENTS = 300
 
+SITE = re.compile(r'"([^"\s]+\.[^"\s]+)" [\d.-]+$')
 LINE = re.compile(r'^(\S+) \S+ \S+ \[([^\]]+)\] "(\S+) (\S+)[^"]*" (\d{3}) .*"([^"]*)" [\d.]+$')
 RULES = {
 	"scanner": re.compile(
@@ -78,8 +79,21 @@ def ban_details(config, jail, ip) -> dict:
 		ban["ban_until"] = press_time(config, time_of_ban + ban_time) if ban_time > 0 else None
 		ban["forever"] = ban_time < 0
 		ban["failures"] = data.get("failures", 0)
-		ban["sample"] = "\n".join(data.get("matches", [])[-5:])[-2000:]
+		lines = log_lines(data)
+		ban["sample"] = "\n".join(lines[-5:])[-2000:]
+		ban["sites"] = sites_in(lines)
 	return ban
+
+
+def log_lines(data) -> list:
+	"""Fail2ban stores each matched log line either whole or split into pieces."""
+	return [match if isinstance(match, str) else "".join(match) for match in data.get("matches", [])]
+
+
+def sites_in(matches) -> str:
+	"""The sites named in the nginx log lines of a ban: the last quoted field is the host."""
+	sites = {match.group(1) for match in (SITE.search(line) for line in matches) if match}
+	return ", ".join(sorted(sites))
 
 
 def latest_ban(jail, ip):

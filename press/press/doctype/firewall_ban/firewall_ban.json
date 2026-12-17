@@ -6,14 +6,22 @@
  "engine": "InnoDB",
  "field_order": [
   "ip",
+  "server_type",
   "server",
   "rule",
   "status",
   "forever",
+  "sites",
   "column_break_times",
   "banned_at",
   "ban_until",
   "failures",
+  "section_break_whois",
+  "network",
+  "hostname",
+  "column_break_whois",
+  "country",
+  "city",
   "section_break_sample",
   "sample"
  ],
@@ -28,14 +36,22 @@
    "set_only_once": 1
   },
   {
+   "fieldname": "server_type",
+   "fieldtype": "Link",
+   "label": "Server Type",
+   "options": "DocType",
+   "read_only": 1,
+   "hidden": 0
+  },
+  {
    "fieldname": "server",
-   "fieldtype": "Data",
+   "fieldtype": "Dynamic Link",
    "label": "Server",
    "in_list_view": 1,
    "in_standard_filter": 1,
    "reqd": 1,
    "set_only_once": 1,
-   "default": "proxy.easytouch.cloud"
+   "options": "server_type"
   },
   {
    "fieldname": "rule",
@@ -68,6 +84,14 @@
    "read_only": 1
   },
   {
+   "description": "The sites the IP attacked, from the requests that triggered the ban.",
+   "fieldname": "sites",
+   "fieldtype": "Small Text",
+   "label": "Sites",
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
    "fieldname": "column_break_times",
    "fieldtype": "Column Break",
    "label": ""
@@ -91,6 +115,44 @@
    "label": "Failures",
    "read_only": 1,
    "description": "Matching requests before the ban."
+  },
+  {
+   "collapsible": 0,
+   "fieldname": "section_break_whois",
+   "fieldtype": "Section Break",
+   "label": "Who Is"
+  },
+  {
+   "description": "The network that owns the IP, for example a hosting company or a mobile carrier.",
+   "fieldname": "network",
+   "fieldtype": "Data",
+   "label": "Network",
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "hostname",
+   "fieldtype": "Data",
+   "label": "Hostname",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_whois",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "country",
+   "fieldtype": "Data",
+   "label": "Country",
+   "read_only": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "city",
+   "fieldtype": "Data",
+   "label": "City",
+   "read_only": 1
   },
   {
    "fieldname": "section_break_sample",
