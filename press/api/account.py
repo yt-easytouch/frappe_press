@@ -23,6 +23,7 @@ from frappe.website.utils import build_response
 
 from press.guards import mfa
 from press.guards.role_guard import roles_enabled, skip_roles
+from press.press.doctype.account_request.account_request import allowed_signup_email_domains
 from press.press.doctype.team.team import (
 	Team,
 	get_child_team_members,
@@ -734,6 +735,8 @@ def signup_settings(product=None, fetch_countries=False, timezone=None):
 		"oauth_domains": frappe.get_all(
 			"OAuth Domain Mapping", ["email_domain", "social_login_key", "provider_name"]
 		),
+		"allowed_signup_email_domains": allowed_signup_email_domains(),
+		"signup_contact": settings.signup_contact,
 	}
 
 	if fetch_countries:

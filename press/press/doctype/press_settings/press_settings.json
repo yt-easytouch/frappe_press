@@ -275,6 +275,8 @@
 		"disable_auto_retry",
 		"disallow_disposable_emails",
 		"enable_email_pre_verification",
+		"allowed_signup_email_domains",
+		"signup_contact",
 		"execute_incident_action",
 		"enable_server_snapshot_recovery",
 		"use_new_deploy_flow",
@@ -1434,6 +1436,18 @@
 			"fieldname": "enable_email_pre_verification",
 			"fieldtype": "Check",
 			"label": "Enable Email Pre-Verification"
+		},
+		{
+			"description": "Only emails at these domains can sign up, for example gmail.com. Separate several with spaces. Leave empty to allow any email. Team invites skip this check.",
+			"fieldname": "allowed_signup_email_domains",
+			"fieldtype": "Small Text",
+			"label": "Allowed Signup Email Domains"
+		},
+		{
+			"description": "Shown to people whose email domain is not allowed, so they can ask for an account.",
+			"fieldname": "signup_contact",
+			"fieldtype": "Small Text",
+			"label": "Signup Contact"
 		},
 		{
 			"fieldname": "bench_section",
