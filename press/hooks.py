@@ -504,7 +504,7 @@ user_data_fields = [
 	{"doctype": "Team", "strict": True},
 ]
 
-auth_hooks = ["press.auth.hook"]
+auth_hooks = ["press.auth.hook", "press.security.api_keys.reject_system_manager_api_keys"]
 
 page_renderer = ["press.metrics.MetricsRenderer"]
 
