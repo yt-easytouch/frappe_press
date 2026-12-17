@@ -3,7 +3,11 @@
 
 frappe.ui.form.on('Firewall Ban', {
 	refresh(frm) {
-		if (frm.is_new() || frm.doc.status !== 'Active') return;
+		if (frm.is_new()) return;
+		frm.add_custom_button(__('Refresh Who Is'), () =>
+			frm.call('fetch_whois').then(() => frm.reload_doc()),
+		);
+		if (frm.doc.status !== 'Active') return;
 		frm.add_custom_button(__('Unban'), () => {
 			frappe.confirm(
 				__('Lift the ban on {0}? The server unbans it within a minute.', [

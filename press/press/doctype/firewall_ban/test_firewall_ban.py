@@ -1,6 +1,8 @@
 # Copyright (c) 2026, Frappe and Contributors
 # See license.txt
 
+from unittest.mock import patch
+
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
@@ -138,3 +140,41 @@ class TestFirewallEvent(FrappeTestCase):
 		report(SERVER, [], [event()])
 		report(SERVER, [], [event("2026-12-17 12:00:00", "2026-12-17 12:00:30")])
 		self.assertEqual(frappe.db.count("Firewall Event", {"server": SERVER}), 2)
+
+
+class TestFirewallBanDetails(FrappeTestCase):
+	def tearDown(self):
+		frappe.db.rollback()
+
+	def test_reported_ban_keeps_the_sites_it_attacked(self):
+		report(SERVER, [{**ban(), "sites": "shop.test.example"}], [])
+		self.assertEqual(
+			frappe.db.get_value("Firewall Ban", {"ip": "203.0.113.5"}, "sites"), "shop.test.example"
+		)
+
+	def test_whois_fills_network_hostname_country_and_city(self):
+		report(SERVER, [ban()], [])
+		doc = frappe.get_doc("Firewall Ban", {"ip": "203.0.113.5"})
+		whois = {
+			"org": "AS64500 Example Hosting",
+			"hostname": "scan.example",
+			"country": "NL",
+			"city": "Amsterdam",
+		}
+		with patch("press.press.doctype.firewall_ban.firewall_ban.requests.get") as get:
+			get.return_value.json.return_value = whois
+			doc.fetch_whois()
+		doc.reload()
+		self.assertEqual(
+			(doc.network, doc.hostname, doc.country, doc.city),
+			("AS64500 Example Hosting", "scan.example", "Netherlands", "Amsterdam"),
+		)
+
+	def test_ban_links_to_the_server_record_of_its_type(self):
+		proxy = frappe.get_all("Proxy Server", limit=1, pluck="name")
+		if not proxy:
+			self.skipTest("No Proxy Server on this site")
+		report(proxy[0], [ban()], [])
+		self.assertEqual(
+			frappe.db.get_value("Firewall Ban", {"ip": "203.0.113.5"}, "server_type"), "Proxy Server"
+		)
