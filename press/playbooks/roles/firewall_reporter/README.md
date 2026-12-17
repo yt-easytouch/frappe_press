@@ -4,6 +4,8 @@ This role installs a reporter that sends the Fail2Ban bans of a server to Press 
 
 The reporter reads the Fail2Ban database and, when `firewall_reporter_access_log` is set, the new lines of the nginx access log. It posts both to `press.api.firewall.report`. Press answers with two lists. For each ban that an operator lifted with **Unban**, the reporter runs `fail2ban-client unbanip`. For each IP that an operator blocked with **Block Forever**, or added by hand in **Firewall Ban**, it bans the IP in the jail `forever_jail` (default `easytouch-repeat`). That jail must have `bantime = -1`, so the ban lasts until someone lifts it.
 
+Press also returns `blocklist`: every IP with an Active or Block Requested ban on **any** server. The reporter keeps the ipset `press-blocklist` equal to that list and drops it in `INPUT` and, where Docker runs, in `DOCKER-USER`. So an IP banned on the proxy is blocked on every server within a minute, and is let in again when its ban ends. It never adds private IPs or `fail2ban_ignore_ips`. A server without Fail2Ban reports no bans of its own but still enforces the list.
+
 A request counts as an event when it matches one of these rules:
 
 - `scanner`: a probe for `.env`, `.git`, WordPress or PHP files that was refused
