@@ -285,9 +285,25 @@
 									v-model="email"
 									required
 								/>
+								<div
+									v-if="signupDomainBlocked"
+									class="mt-3 rounded bg-surface-amber-2 p-3 text-p-sm text-ink-amber-3"
+								>
+									Sign-up is open only to
+									{{ allowedSignupDomains.map((d) => '@' + d).join(', ') }}
+									email addresses.
+									<template v-if="signupContactLinks.length">
+										To sign up with another email, contact the team:
+										<template v-for="(link, i) in signupContactLinks" :key="link.href">
+											<a class="font-medium underline" :href="link.href">{{ link.text }}</a>
+											<span v-if="i < signupContactLinks.length - 1">, </span>
+										</template>
+									</template>
+								</div>
 								<Button
 									class="mt-4"
 									:loading="$resources.signup.loading"
+									:disabled="signupDomainBlocked"
 									variant="solid"
 									type="submit"
 								>
@@ -764,7 +780,7 @@ export default {
 				}
 			} else if (this.hasForgotPassword) {
 				await this.checkTwoFactorAndResetPassword();
-			} else {
+			} else if (!this.signupDomainBlocked) {
 				this.capturePulseSignupMethod('email');
 				this.$resources.signup.submit();
 			}
@@ -912,6 +928,30 @@ export default {
 		},
 	},
 	computed: {
+		allowedSignupDomains() {
+			return this.$resources.signupSettings.data?.allowed_signup_email_domains || [];
+		},
+		signupDomainBlocked() {
+			// Wait for a full domain, so the notice does not flash while typing.
+			const domain = (this.email || '').split('@')[1]?.trim().toLowerCase();
+			return (
+				this.$route.name === 'Signup' &&
+				this.allowedSignupDomains.length > 0 &&
+				Boolean(domain?.includes('.')) &&
+				!this.allowedSignupDomains.includes(domain)
+			);
+		},
+		signupContactLinks() {
+			// Turn the emails and phone numbers in the contact text into links.
+			const contact = this.$resources.signupSettings.data?.signup_contact || '';
+			const parts = contact.match(/[\w.+-]+@[\w-]+\.[\w.]+|\+?\d[\d\s-]{6,}\d/g) || [];
+			return parts.map((text) => ({
+				text: text.trim(),
+				href: text.includes('@')
+					? `mailto:${text.trim()}`
+					: `tel:${text.replace(/[\s-]/g, '')}`,
+			}));
+		},
 		error() {
 			if (this.$resources.signup.error) {
 				return this.$resources.signup.error;
