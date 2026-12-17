@@ -87,9 +87,7 @@ class AccountRequest(Document):
 
 		if not self.request_key:
 			self.request_key = random_string(32)
-			self.request_key_expiration_time = frappe.utils.add_to_date(
-				frappe.utils.now_datetime(), minutes=10
-			)
+			self.request_key_expiration_time = frappe.utils.add_to_date(frappe.utils.now_datetime(), minutes=10)
 
 		self.ip_address = frappe.local.request_ip
 		geo_location = self.get_country_info() or {}
@@ -119,7 +117,6 @@ class AccountRequest(Document):
 
 	def validate(self):
 		self.disallow_disposable_emails()
-		self.validate_signup_email_domain()
 		self.validate_press_role()
 		validate_email_address(self.email, throw=True)
 
@@ -138,14 +135,6 @@ class AccountRequest(Document):
 				"Temporary email providers are not allowed.",
 				frappe.ValidationError,
 			)
-
-	def validate_signup_email_domain(self):
-		"""Refuse a new sign-up from an email domain that Press Settings does not allow."""
-		if not self.is_new() or self.invited_by or "System Manager" in frappe.get_roles():
-			return
-		domains = allowed_signup_email_domains()
-		if domains and self.email.rsplit("@", 1)[-1].lower() not in domains:
-			frappe.throw(signup_domain_message(domains), frappe.ValidationError)
 
 	def validate_press_role(self):
 		if not self.press_role:
@@ -410,16 +399,3 @@ def has_permission(doc, ptype, user):
 	):
 		team = team_name
 	return frappe.has_permission(doctype="Team", doc=team, ptype=ptype, user=user)
-
-
-def allowed_signup_email_domains() -> list[str]:
-	"""Return the email domains that may sign up, from Press Settings. Empty means any."""
-	value = frappe.db.get_single_value("Press Settings", "allowed_signup_email_domains") or ""
-	return [domain.lstrip("@").lower() for domain in value.replace(",", " ").split()]
-
-
-def signup_domain_message(domains: list[str]) -> str:
-	allowed = ", ".join(f"@{domain}" for domain in domains)
-	message = _("Sign-up is open only to {0} email addresses.").format(allowed)
-	contact = frappe.db.get_single_value("Press Settings", "signup_contact")
-	return f"{message} {_('To sign up with another email, contact us:')} {contact}" if contact else message
