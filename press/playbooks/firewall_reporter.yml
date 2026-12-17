@@ -1,0 +1,8 @@
+---
+- name: Report Fail2ban Bans to Press
+  hosts: all
+  become: yes
+  become_user: root
+  gather_facts: no
+  roles:
+    - role: firewall_reporter

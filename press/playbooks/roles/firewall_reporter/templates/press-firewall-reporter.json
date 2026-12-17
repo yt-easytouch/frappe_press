@@ -1,0 +1,9 @@
+{
+	"press_url": "{{ firewall_reporter_press_url }}",
+	"api_key": "{{ firewall_reporter_api_key }}",
+	"api_secret": "{{ firewall_reporter_api_secret }}",
+	"server": "{{ server }}",
+	"access_log": "{{ firewall_reporter_access_log | default('') }}",
+	"ignore_ips": {{ (fail2ban_ignore_ips | default('')).split() | to_json }},
+	"press_utc_offset_hours": {{ firewall_reporter_utc_offset_hours | default(0) }}
+}
