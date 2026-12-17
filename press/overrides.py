@@ -168,17 +168,6 @@ class CustomUser(User):
 		User = frappe.qb.DocType("User")
 		return query.where(User.name.isin(allowed_users))
 
-	def validate(self):
-		super().validate()
-		self.validate_api_keys()
-
-	def validate_api_keys(self):
-		"""Administrator and System Managers cannot get API keys."""
-		from press.security.api_keys import has_blocked_role, is_setting_api_key
-
-		if has_blocked_role(self) and is_setting_api_key(self):
-			frappe.throw(frappe._("API keys are not allowed for administrators."), frappe.PermissionError)
-
 	def after_rename(self, old_name, new_name, merge=False):
 		"""
 		Changes:
