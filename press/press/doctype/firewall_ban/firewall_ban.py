@@ -78,8 +78,8 @@ class FirewallBan(Document):
 
 	@frappe.whitelist()
 	def block_forever(self) -> str:
-		"""Keep this IP blocked on all ports until someone unbans it."""
-		if self.forever:
+		"""Keep this IP blocked on all ports until someone unbans it, also after this ban ended."""
+		if open_forever_ban(self.server, self.ip):
 			frappe.throw(_("{0} is already blocked forever.").format(self.ip))
 		ban = frappe.get_doc(
 			{"doctype": "Firewall Ban", "ip": self.ip, "server_type": self.server_type, "server": self.server}
@@ -169,6 +169,12 @@ def find_open_ban(server: str, ban: dict) -> str | None:
 	)
 
 
+def open_forever_ban(server: str, ip: str) -> str | None:
+	return frappe.db.get_value(
+		"Firewall Ban", {"server": server, "ip": ip, "forever": 1, "status": ("in", OPEN_STATUSES)}
+	)
+
+
 def reported_open_bans(server: str) -> list[tuple[str, str, str]]:
 	"""Open bans the server already confirmed. A block request waits for the server."""
 	return frappe.get_all(
@@ -185,6 +191,14 @@ def pending_unbans(server: str) -> list[dict]:
 
 def pending_blocks(server: str) -> list[dict]:
 	return frappe.get_all("Firewall Ban", {"server": server, "status": "Block Requested"}, ["ip"])
+
+
+def blocklist() -> list[str]:
+	"""Every IP banned on any server, so that each server blocks it too."""
+	ips = frappe.get_all(
+		"Firewall Ban", {"status": ("in", ("Active", "Block Requested"))}, pluck="ip", distinct=True
+	)
+	return sorted(set(ips))
 
 
 def server_doctype(server: str) -> str | None:

@@ -86,6 +86,11 @@ class TestFirewallBan(FirewallTestCase):
 		with self.assertRaisesRegex(frappe.ValidationError, "Only an active ban can be lifted"):
 			doc.request_unban()
 
+	def test_blocklist_sent_to_every_server_holds_ips_banned_on_any_server(self):
+		report(SERVER, [ban(), ban("203.0.113.6")], [])
+		frappe.get_doc("Firewall Ban", {"ip": "203.0.113.6"}).request_unban()
+		self.assertEqual(report(SERVER, [ban(), ban("203.0.113.6")], [])["blocklist"], ["203.0.113.5"])
+
 	def test_report_from_a_user_without_the_reporter_role_is_refused(self):
 		user = frappe.get_doc(
 			{"doctype": "User", "email": "no-reporter@test.example", "first_name": "No Reporter"}
@@ -130,6 +135,22 @@ class TestFirewallBanForever(FirewallTestCase):
 		report(SERVER, [{**ban(rule="easytouch-repeat"), "forever": True}], [])
 		with self.assertRaisesRegex(frappe.ValidationError, "already blocked forever"):
 			frappe.get_doc("Firewall Ban", {"ip": "203.0.113.5"}).block_forever()
+
+	def test_block_forever_on_an_expired_ban_adds_a_new_forever_block(self):
+		report(SERVER, [ban()], [])
+		report(SERVER, [], [])
+		name = frappe.get_doc("Firewall Ban", {"ip": "203.0.113.5", "status": "Expired"}).block_forever()
+		self.assertEqual(
+			frappe.db.get_value("Firewall Ban", name, ["status", "forever"]), ("Block Requested", 1)
+		)
+
+	def test_block_forever_again_after_a_forever_ban_was_unbanned(self):
+		report(SERVER, [{**ban(rule="easytouch-repeat"), "forever": True}], [])
+		frappe.get_doc("Firewall Ban", {"ip": "203.0.113.5"}).request_unban()
+		report(SERVER, [], [])
+		name = frappe.get_doc("Firewall Ban", {"ip": "203.0.113.5", "status": "Unbanned"}).block_forever()
+		self.assertEqual(report(SERVER, [], [])["block"], [{"ip": "203.0.113.5"}])
+		self.assertEqual(frappe.db.get_value("Firewall Ban", name, "status"), "Block Requested")
 
 	def test_block_of_a_private_ip_is_refused(self):
 		with self.assertRaisesRegex(frappe.ValidationError, "cannot be blocked"):

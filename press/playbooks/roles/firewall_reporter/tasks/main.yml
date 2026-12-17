@@ -6,6 +6,11 @@
       - firewall_reporter_api_secret | default('') | length > 0
     fail_msg: 'Pass the API key and secret of a user with the Press Firewall Reporter role.'
 
+- name: Install IP Set Tools
+  apt:
+    name: ipset
+    state: present
+
 - name: Install Firewall Reporter
   copy:
     src: press_firewall_reporter.py

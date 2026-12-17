@@ -3,13 +3,15 @@
 
 Cron runs it every minute. It reads the fail2ban database and, on a proxy, the new
 lines of the nginx access log. It posts both to Press and lifts the bans that an
-operator asked Press to lift. Standard library only, so it runs on Python 3.8.
+operator asked Press to lift. It also drops every IP banned on any other server.
+Standard library only, so it runs on Python 3.8.
 """
 
 import ipaddress
 import json
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import urllib.request
@@ -21,6 +23,7 @@ STATE = "/var/lib/press-firewall-reporter/state.json"
 FAIL2BAN_DB = "/var/lib/fail2ban/fail2ban.sqlite3"
 MAX_READ_BYTES = 50 * 1024 * 1024
 MAX_EVENTS = 300
+BLOCKLIST = "press-blocklist"
 
 SITE = re.compile(r'"([^"\s]+\.[^"\s]+)" [\d.-]+$')
 LINE = re.compile(r'^(\S+) \S+ \S+ \[([^\]]+)\] "(\S+) (\S+)[^"]*" (\d{3}) .*"([^"]*)" [\d.]+$')
@@ -47,10 +50,43 @@ def main():
 		unban(ban)
 	for ban in response.get("block", []):
 		block_forever(config, ban)
+	enforce_blocklist(config, response.get("blocklist", []))
 	write_json(STATE, state)
 
 
+def enforce_blocklist(config, ips):
+	"""Drop every IP that Press banned on any server, swapping the whole set at once."""
+	ignored = [ipaddress.ip_network(network, strict=False) for network in config.get("ignore_ips", [])]
+	keep = [ip for ip in ips if is_public_ipv4(ip) and not is_ignored(ip, ignored)]
+	lines = [f"create {BLOCKLIST}-new hash:ip family inet maxelem 262144 -exist", f"flush {BLOCKLIST}-new"]
+	lines += [f"add {BLOCKLIST}-new {ip} -exist" for ip in keep]
+	subprocess.run(["ipset", "restore"], input="\n".join(lines) + "\n", text=True, check=True)
+	run("ipset", "create", BLOCKLIST, "hash:ip", "family", "inet", "maxelem", "262144", "-exist")
+	run("ipset", "swap", f"{BLOCKLIST}-new", BLOCKLIST)
+	run("ipset", "destroy", f"{BLOCKLIST}-new")
+	for chain in ("INPUT", "DOCKER-USER"):
+		drop_blocklist_in(chain)
+
+
+def drop_blocklist_in(chain):
+	rule = ["-m", "set", "--match-set", BLOCKLIST, "src", "-j", "DROP"]
+	if subprocess.run(["iptables", "-n", "-L", chain], capture_output=True).returncode:
+		return  # DOCKER-USER exists only where Docker runs
+	if subprocess.run(["iptables", "-C", chain, *rule], capture_output=True).returncode:
+		run("iptables", "-I", chain, "1", *rule)
+
+
+def is_public_ipv4(ip) -> bool:
+	try:
+		address = ipaddress.ip_address(ip)
+	except ValueError:
+		return False
+	return address.version == 4 and address.is_global
+
+
 def active_bans(config) -> list:
+	if not shutil.which("fail2ban-client"):
+		return []
 	bans = []
 	for jail in jails():
 		for ip in banned_ips(jail):
