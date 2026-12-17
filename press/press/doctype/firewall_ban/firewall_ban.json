@@ -40,8 +40,8 @@
    "fieldtype": "Link",
    "label": "Server Type",
    "options": "DocType",
-   "read_only": 1,
-   "hidden": 0
+   "default": "Proxy Server",
+   "reqd": 1
   },
   {
    "fieldname": "server",

@@ -7,8 +7,9 @@ import frappe
 from frappe.tests.utils import FrappeTestCase
 
 from press.api.firewall import report
+from press.press.doctype.proxy_server.test_proxy_server import create_test_proxy_server
 
-SERVER = "proxy.test.example"
+SERVER = "fwtest.fc.dev"
 
 
 def ban(ip="203.0.113.5", rule="easytouch-secret", failures=31):
@@ -39,7 +40,16 @@ def status_of(ip="203.0.113.5") -> str:
 	return frappe.db.get_value("Firewall Ban", {"server": SERVER, "ip": ip}, "status")
 
 
-class TestFirewallBan(FrappeTestCase):
+class FirewallTestCase(FrappeTestCase):
+	"""Bans link to a real server record, so each test reports from a test proxy."""
+
+	def setUp(self):
+		super().setUp()
+		if not frappe.db.exists("Proxy Server", SERVER):
+			create_test_proxy_server(hostname="fwtest", domain="fc.dev")
+
+
+class TestFirewallBan(FirewallTestCase):
 	def tearDown(self):
 		frappe.set_user("Administrator")
 		frappe.db.rollback()
@@ -87,12 +97,14 @@ class TestFirewallBan(FrappeTestCase):
 		self.assertIsNone(status_of())
 
 
-class TestFirewallBanForever(FrappeTestCase):
+class TestFirewallBanForever(FirewallTestCase):
 	def tearDown(self):
 		frappe.db.rollback()
 
 	def block_by_hand(self, ip="203.0.113.9"):
-		return frappe.get_doc({"doctype": "Firewall Ban", "ip": ip, "server": SERVER}).insert()
+		return frappe.get_doc(
+			{"doctype": "Firewall Ban", "ip": ip, "server": SERVER, "server_type": "Proxy Server"}
+		).insert()
 
 	def test_ban_added_by_hand_is_sent_to_the_server_as_a_block_forever(self):
 		self.block_by_hand()
@@ -124,7 +136,7 @@ class TestFirewallBanForever(FrappeTestCase):
 			self.block_by_hand("10.0.0.5")
 
 
-class TestFirewallEvent(FrappeTestCase):
+class TestFirewallEvent(FirewallTestCase):
 	def tearDown(self):
 		frappe.db.rollback()
 
@@ -142,7 +154,7 @@ class TestFirewallEvent(FrappeTestCase):
 		self.assertEqual(frappe.db.count("Firewall Event", {"server": SERVER}), 2)
 
 
-class TestFirewallBanDetails(FrappeTestCase):
+class TestFirewallBanDetails(FirewallTestCase):
 	def tearDown(self):
 		frappe.db.rollback()
 
@@ -171,10 +183,7 @@ class TestFirewallBanDetails(FrappeTestCase):
 		)
 
 	def test_ban_links_to_the_server_record_of_its_type(self):
-		proxy = frappe.get_all("Proxy Server", limit=1, pluck="name")
-		if not proxy:
-			self.skipTest("No Proxy Server on this site")
-		report(proxy[0], [ban()], [])
+		report(SERVER, [ban()], [])
 		self.assertEqual(
 			frappe.db.get_value("Firewall Ban", {"ip": "203.0.113.5"}, "server_type"), "Proxy Server"
 		)

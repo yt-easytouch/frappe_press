@@ -49,7 +49,6 @@ class FirewallBan(Document):
 	# end: auto-generated types
 
 	def before_insert(self):
-		self.server_type = server_doctype(self.server)
 		if not self.rule:
 			self.request_block()
 
@@ -82,7 +81,9 @@ class FirewallBan(Document):
 		"""Keep this IP blocked on all ports until someone unbans it."""
 		if self.forever:
 			frappe.throw(_("{0} is already blocked forever.").format(self.ip))
-		ban = frappe.get_doc({"doctype": "Firewall Ban", "ip": self.ip, "server": self.server}).insert()
+		ban = frappe.get_doc(
+			{"doctype": "Firewall Ban", "ip": self.ip, "server_type": self.server_type, "server": self.server}
+		).insert()
 		return ban.name
 
 	@frappe.whitelist()
@@ -141,6 +142,7 @@ def upsert_ban(server: str, ban: dict):
 	frappe.get_doc(
 		{
 			"doctype": "Firewall Ban",
+			"server_type": server_doctype(server),
 			"server": server,
 			"ip": ban["ip"],
 			"rule": ban["rule"],
