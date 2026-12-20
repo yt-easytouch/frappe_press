@@ -418,7 +418,7 @@ class AppRelease(Document):
 def cleanup_unused_releases():
 	sources = frappe.get_all(
 		"App Release",
-		fields=["source as name", "count(*) as count"],
+		fields=["source as name", {"COUNT": "*", "as": "count"}],
 		filters={"cloned": True},
 		order_by="count desc",
 		group_by="source",
