@@ -1668,7 +1668,7 @@ class Site(Document, TagHelpers):
 		return self.backup(physical=True, for_site_update=for_site_update)
 
 	@dashboard_whitelist()
-	def schedule_backup(self, with_files=False, physical=False):
+	def schedule_backup(self, with_files=False, physical=False, offsite=False):
 		"""
 		This function meant to be called from dashboard only
 		Allow only few params which can be passed to backup(....) function
@@ -1679,7 +1679,12 @@ class Site(Document, TagHelpers):
 		if physical and frappe.db.get_single_value("Press Settings", "disable_physical_backup"):
 			frappe.throw(_("Physical backup is disabled system wide. Please try again later."))
 		# Site deactivation required only for physical backup
-		return self.backup(with_files=with_files, physical=physical, deactivate_site_during_backup=physical)
+		return self.backup(
+			with_files=with_files,
+			offsite=offsite,
+			physical=physical,
+			deactivate_site_during_backup=physical,
+		)
 
 	@frappe.whitelist()
 	def backup(
