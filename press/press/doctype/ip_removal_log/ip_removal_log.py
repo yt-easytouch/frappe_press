@@ -4,6 +4,9 @@
 import socket
 import time
 from contextlib import suppress
+from ipaddress import ip_network
+from itertools import groupby
+from typing import TYPE_CHECKING
 
 import frappe
 from frappe.model.document import Document
@@ -13,6 +16,10 @@ from frappe.query_builder.functions import Now
 from press.agent import Agent
 from press.press.doctype.ansible_console.ansible_console import AnsibleAdHoc
 from press.runner import Ansible, StepHandler
+
+if TYPE_CHECKING:
+	from press.press.doctype.cluster.cluster import Cluster
+	from press.press.doctype.virtual_machine.virtual_machine import VirtualMachine
 
 
 class IPRemovalLog(Document, StepHandler):
@@ -54,9 +61,14 @@ class IPRemovalLog(Document, StepHandler):
 			"ip": ("is", "set"),
 			"nat_server": ("is", "not set"),
 			"is_self_hosted": 0,
+			"is_static_ip": 0,
 		}
 		if self.server_type == "Server":
-			filters |= {"is_static_ip": 0}
+			filters |= {"use_for_build": 0}
+
+		if self.mode == "Update NAT Config":
+			filters["ip"] = ("is", "not set")
+			filters["nat_server"] = ("is", "set")
 
 		servers = frappe.get_all(
 			self.server_type, filters=filters, limit_page_length=self.limit, pluck="name"
@@ -99,8 +111,11 @@ class IPRemovalLog(Document, StepHandler):
 		doc = frappe.get_doc(self.server_type, step.server)
 		if doc.ip:
 			try:
-				vm = frappe.get_doc("Virtual Machine", doc.virtual_machine)
-				vm.disassociate_auto_assigned_public_ip()
+				vm: VirtualMachine = frappe.get_doc("Virtual Machine", doc.virtual_machine)
+				if vm.cloud_provider == "Hetzner":
+					vm.disassociate_hetzner_public_ip()
+				else:
+					vm.disassociate_auto_assigned_public_ip()
 			except frappe.ValidationError:
 				step.output = "Failed to disassociate public ip. Possibly failed to get a lock on the VM."
 				step.status = "Failure"
@@ -108,10 +123,12 @@ class IPRemovalLog(Document, StepHandler):
 				return
 
 			frappe.db.commit()
+			doc.reload()
 
-		doc.reload()
 		doc.nat_server = self.nat_server
 		doc.save()
+
+		cluster: Cluster = frappe.get_doc("Cluster", self.cluster)
 
 		try:
 			ansible = Ansible(
@@ -121,6 +138,13 @@ class IPRemovalLog(Document, StepHandler):
 				port=doc._ssh_port(),
 				variables={
 					"nat_gateway_ip": frappe.cache.get_value(f"{self.name}:{self.nat_server}"),
+					"is_frappe_compute": True if doc.provider == "Frappe Compute" else None,
+					"cloud_provider": cluster.cloud_provider,
+					"network_gateway": (
+						str(ip_network(cluster.cidr_block).network_address + 1)
+						if cluster.cloud_provider == "Hetzner" and cluster.cidr_block
+						else ""
+					),
 				},
 			)
 			self.handle_ansible_play(step, ansible)
@@ -180,3 +204,44 @@ class IPRemovalLog(Document, StepHandler):
 	def handle_step_failure(self):
 		self.error = frappe.get_traceback(with_context=True)
 		self.save()
+
+	@frappe.whitelist()
+	def reduce_dns_ttl(self):
+		frappe.enqueue_doc(
+			self.doctype,
+			self.name,
+			"_reduce_dns_ttl",
+			queue="long",
+			timeout=1800,
+			enqueue_after_commit=True,
+			job_id=f"reduce_dns_ttl_{self.name}",
+			deduplicate=True,
+		)
+
+	def _reduce_dns_ttl(self):
+		servers = [step.server for step in self.removal_steps if step.status == "Pending"]
+		server_domains = frappe.get_all(
+			self.server_type,
+			{"name": ("in", servers)},
+			["name", "domain", "ip"],
+			order_by="domain",
+		)
+		for domain_name, servers in groupby(server_domains, lambda x: x["domain"]):
+			changes = []
+			for server in servers:
+				changes.append(
+					{
+						"Action": "UPSERT",
+						"ResourceRecordSet": {
+							"Name": server["name"],
+							"Type": "A",
+							"TTL": 60,
+							"ResourceRecords": [{"Value": server["ip"]}],
+						},
+					}
+				)
+
+			domain = frappe.get_doc("Root Domain", domain_name)
+			domain.boto3_client.change_resource_record_sets(
+				ChangeBatch={"Changes": changes}, HostedZoneId=domain.hosted_zone
+			)
