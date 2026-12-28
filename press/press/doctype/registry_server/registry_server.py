@@ -225,8 +225,12 @@ class RegistryServer(BaseServer):
 		frappe.enqueue_doc(self.doctype, self.name, "_rewrite_config")
 
 
-def delete_old_images_from_registry():  # noqa: C901
-	"""Purge registry of older images"""
+# Days an image stays in the registry after its last bench is archived, for a rollback
+IMAGE_RETENTION_DAYS = 3
+
+
+def delete_old_images_from_registry():
+	"""Delete the bench images that no bench needs any more"""
 	settings = frappe.get_doc("Press Settings", None)
 	registry = settings.docker_registry_url
 
@@ -250,63 +254,45 @@ def delete_old_images_from_registry():  # noqa: C901
 		last = repositories[-1]
 
 		for repository in repositories:
+			# Skip non-bench images
+			if not frappe.db.exists("Release Group", repository.split("/")[-1]):
+				continue
 			try:
-				# Skip non-bench images
-				if not frappe.db.exists("Release Group", repository.split("/")[-1]):
-					continue
 				tags = (
 					requests.get(f"https://{registry}/v2/{repository}/tags/list", auth=auth, headers=headers)
 					.json()
 					.get("tags", [])
 					or []
 				)
-				tags = sorted(tags)
-				for tag in tags:
-					if tag.startswith("deploy-"):
-						deploy_candidate = tag
-					else:
-						deploy_candidate = frappe.db.get_value(
-							"Deploy Candidate Build", tag, "deploy_candidate"
-						)
-
-					if not deploy_candidate:
-						in_use = False
-					else:
-						in_use = frappe.db.get_all(
-							"Bench",
-							["count(*) as count"],
-							{"status": "Active", "candidate": deploy_candidate},
-						)[0].count
-
-					if not in_use:
-						digest = requests.head(
-							f"https://{registry}/v2/{repository}/manifests/{tag}", auth=auth, headers=headers
-						).headers["Docker-Content-Digest"]
-						should_delete = False
-
-						# Delete all except the most recent candidates
-						if tags.index(tag) < len(tags) - 1:
-							should_delete = True
-						else:
-							# For most recent candidate delete the image if
-							# 1. It hasn't been in use for sometime OR
-							# 2. The Release Group is disabled
-
-							enabled = frappe.db.get_value(
-								"Release Group", repository.split("/")[-1], "enabled"
-							)
-							created = frappe.db.get_value("Deploy Candidate", deploy_candidate, "creation")
-							if not enabled or created < frappe.utils.add_days(None, -7):
-								# log(["DELETING", repository, tag, tags.index(tag) == len(tags) - 1, not enabled, created])
-								should_delete = True
-
-						if should_delete:
-							# DELETE the image
-							requests.delete(
-								f"https://{registry}/v2/{repository}/manifests/{digest}",
-								auth=auth,
-								headers=headers,
-							)
-
+				for tag in filter(is_image_unused, tags):
+					digest = requests.head(
+						f"https://{registry}/v2/{repository}/manifests/{tag}", auth=auth, headers=headers
+					).headers["Docker-Content-Digest"]
+					requests.delete(
+						f"https://{registry}/v2/{repository}/manifests/{digest}", auth=auth, headers=headers
+					)
 			except Exception:
-				pass
+				log_error("Registry Image Cleanup Error", repository=repository)
+
+
+def is_image_unused(tag: str) -> bool:
+	"""No bench runs the image, and its last bench was archived over IMAGE_RETENTION_DAYS ago"""
+	candidate = tag if tag.startswith("deploy-") else get_build_candidate(tag)
+	if not candidate:
+		return True
+	if frappe.db.exists("Bench", {"candidate": candidate, "status": ("!=", "Archived")}):
+		return False
+	last_used = get_image_last_used(candidate)
+	return not last_used or last_used < frappe.utils.add_days(None, -IMAGE_RETENTION_DAYS)
+
+
+def get_build_candidate(tag: str) -> str | None:
+	return frappe.db.get_value("Deploy Candidate Build", tag, "deploy_candidate")
+
+
+def get_image_last_used(candidate: str):
+	"""When the candidate's last bench was archived, or the candidate's creation if it never had one"""
+	archived = frappe.get_all(
+		"Bench", {"candidate": candidate}, pluck="modified", order_by="modified desc", limit=1
+	)
+	return archived[0] if archived else frappe.db.get_value("Deploy Candidate", candidate, "creation")
