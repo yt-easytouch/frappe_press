@@ -10,6 +10,7 @@ from frappe.frappeclient import FrappeClient
 
 from press.press.doctype.server.server import BaseServer
 from press.runner import Ansible
+from press.security import fail2ban
 from press.utils import log_error
 
 
@@ -33,6 +34,7 @@ class RegistryServer(BaseServer):
 		ip: DF.Data
 		is_mirror: DF.Check
 		is_server_setup: DF.Check
+		is_wazuh_agent_installed: DF.Check
 		monitoring_password: DF.Password | None
 		plan: DF.Link | None
 		private_ip: DF.Data
@@ -50,6 +52,8 @@ class RegistryServer(BaseServer):
 		status: DF.Literal["Pending", "Installing", "Active", "Broken", "Archived"]
 		tls_certificate_renewal_failed: DF.Check
 		virtual_machine: DF.Link | None
+		wazuh_agent_status: DF.Data | None
+		wazuh_install_last_attempt: DF.Datetime | None
 	# end: auto-generated types
 
 	def validate(self):
@@ -91,7 +95,7 @@ class RegistryServer(BaseServer):
 			"private_ip": self.private_ip,
 			"registry_username": self.registry_username,
 			"registry_password": self.get_password("registry_password"),
-			"certificate_private_key": certificate.private_key,
+			"certificate_private_key": certificate.get_private_key(),
 			"certificate_full_chain": certificate.full_chain,
 			"is_mirror": self.is_mirror,
 			"docker_data_mountpoint": self.docker_data_mountpoint,
@@ -104,6 +108,7 @@ class RegistryServer(BaseServer):
 			"region": self.region,
 			"bucket_name": self.bucket_name,
 			"proxy_pass": self.proxy_pass,
+			"fail2ban_ignore_ips": fail2ban.ignore_ips(),
 		}
 		try:
 			ansible = Ansible(
@@ -133,8 +138,9 @@ class RegistryServer(BaseServer):
 
 		frappe.enqueue_doc(self.doctype, self.name, "_prune_mirror_registry", queue="long", timeout=3600)
 
-	def _prune_mirror_registry(self):
+	def _prune_mirror_registry(self, throw_on_failure: bool = False):
 		try:
+			assert self.docker_data_mountpoint, "Docker data mountpoint is required to prune mirror registry"
 			ansible = Ansible(
 				playbook="prune_mirror_registry.yml",
 				server=self,
@@ -147,9 +153,15 @@ class RegistryServer(BaseServer):
 					"registry_container": "registry-registry-1",
 				},
 			)
-			ansible.run()
+			play = ansible.run()
+			if play.status != "Success" and throw_on_failure:
+				frappe.throw("Failed to prune mirror registry")  # nosemgrep
+			return play
 		except Exception:
 			log_error("Mirror Registry Prune Failed", server=self.as_dict())
+			if throw_on_failure:
+				frappe.throw("Failed to prune mirror registry")  # nosemgrep
+			return None
 
 	@frappe.whitelist()
 	def show_registry_password(self):
@@ -213,8 +225,12 @@ class RegistryServer(BaseServer):
 		frappe.enqueue_doc(self.doctype, self.name, "_rewrite_config")
 
 
-def delete_old_images_from_registry():  # noqa: C901
-	"""Purge registry of older images"""
+# Days an image stays in the registry after its last bench is archived, for a rollback
+IMAGE_RETENTION_DAYS = 3
+
+
+def delete_old_images_from_registry():
+	"""Delete the bench images that no bench needs any more"""
 	settings = frappe.get_doc("Press Settings", None)
 	registry = settings.docker_registry_url
 
@@ -238,63 +254,45 @@ def delete_old_images_from_registry():  # noqa: C901
 		last = repositories[-1]
 
 		for repository in repositories:
+			# Skip non-bench images
+			if not frappe.db.exists("Release Group", repository.split("/")[-1]):
+				continue
 			try:
-				# Skip non-bench images
-				if not frappe.db.exists("Release Group", repository.split("/")[-1]):
-					continue
 				tags = (
 					requests.get(f"https://{registry}/v2/{repository}/tags/list", auth=auth, headers=headers)
 					.json()
 					.get("tags", [])
 					or []
 				)
-				tags = sorted(tags)
-				for tag in tags:
-					if tag.startswith("deploy-"):
-						deploy_candidate = tag
-					else:
-						deploy_candidate = frappe.db.get_value(
-							"Deploy Candidate Build", tag, "deploy_candidate"
-						)
-
-					if not deploy_candidate:
-						in_use = False
-					else:
-						in_use = frappe.db.get_all(
-							"Bench",
-							["count(*) as count"],
-							{"status": "Active", "candidate": deploy_candidate},
-						)[0].count
-
-					if not in_use:
-						digest = requests.head(
-							f"https://{registry}/v2/{repository}/manifests/{tag}", auth=auth, headers=headers
-						).headers["Docker-Content-Digest"]
-						should_delete = False
-
-						# Delete all except the most recent candidates
-						if tags.index(tag) < len(tags) - 1:
-							should_delete = True
-						else:
-							# For most recent candidate delete the image if
-							# 1. It hasn't been in use for sometime OR
-							# 2. The Release Group is disabled
-
-							enabled = frappe.db.get_value(
-								"Release Group", repository.split("/")[-1], "enabled"
-							)
-							created = frappe.db.get_value("Deploy Candidate", deploy_candidate, "creation")
-							if not enabled or created < frappe.utils.add_days(None, -7):
-								# log(["DELETING", repository, tag, tags.index(tag) == len(tags) - 1, not enabled, created])
-								should_delete = True
-
-						if should_delete:
-							# DELETE the image
-							requests.delete(
-								f"https://{registry}/v2/{repository}/manifests/{digest}",
-								auth=auth,
-								headers=headers,
-							)
-
+				for tag in filter(is_image_unused, tags):
+					digest = requests.head(
+						f"https://{registry}/v2/{repository}/manifests/{tag}", auth=auth, headers=headers
+					).headers["Docker-Content-Digest"]
+					requests.delete(
+						f"https://{registry}/v2/{repository}/manifests/{digest}", auth=auth, headers=headers
+					)
 			except Exception:
-				pass
+				log_error("Registry Image Cleanup Error", repository=repository)
+
+
+def is_image_unused(tag: str) -> bool:
+	"""No bench runs the image, and its last bench was archived over IMAGE_RETENTION_DAYS ago"""
+	candidate = tag if tag.startswith("deploy-") else get_build_candidate(tag)
+	if not candidate:
+		return True
+	if frappe.db.exists("Bench", {"candidate": candidate, "status": ("!=", "Archived")}):
+		return False
+	last_used = get_image_last_used(candidate)
+	return not last_used or last_used < frappe.utils.add_days(None, -IMAGE_RETENTION_DAYS)
+
+
+def get_build_candidate(tag: str) -> str | None:
+	return frappe.db.get_value("Deploy Candidate Build", tag, "deploy_candidate")
+
+
+def get_image_last_used(candidate: str):
+	"""When the candidate's last bench was archived, or the candidate's creation if it never had one"""
+	archived = frappe.get_all(
+		"Bench", {"candidate": candidate}, pluck="modified", order_by="modified desc", limit=1
+	)
+	return archived[0] if archived else frappe.db.get_value("Deploy Candidate", candidate, "creation")

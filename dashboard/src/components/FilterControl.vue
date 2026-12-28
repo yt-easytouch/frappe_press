@@ -3,6 +3,7 @@
 		v-if="$attrs.type === 'link'"
 		v-bind="$attrs"
 		class="min-w-[6rem]"
+    :openOnClick="true"
 	/>
 	<TabButtons
 		v-else-if="$attrs.type === 'tab'"
@@ -28,7 +29,6 @@
 </template>
 
 <script setup>
-import { DatePicker, TabButtons, DateTimePicker } from 'frappe-ui';
+import { DatePicker, TabButtons, DateTimePicker, FormControl } from 'frappe-ui';
 import LinkControl from './LinkControl.vue';
-import FormControl from 'frappe-ui/src/components/FormControl/FormControl.vue';
 </script>

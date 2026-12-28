@@ -17,14 +17,30 @@ dayjs.extend(utc);
 dayjs.extend(timezone);
 dayjs.extend(advancedFormat);
 
+const serverTimezone = window.system_timezone || 'Africa/Mogadishu';
+
 export function dayjsLocal(dateTimeString) {
 	let localTimezone = dayjs.tz.guess();
-	// dates are stored in Asia/Calcutta timezone on the server
-	return dayjs.tz(dateTimeString, 'Asia/Calcutta').tz(localTimezone);
+	return dayjs.tz(dateTimeString, serverTimezone).tz(localTimezone);
 }
 
 export function dayjsIST(dateTimeString) {
-	return dayjs(dateTimeString).tz('Asia/Calcutta');
+	return dayjs(dateTimeString).tz(serverTimezone);
+}
+
+// Times of day (HH:mm) with no date of their own. Anchoring them to today keeps
+// the offset right for timezones that observe DST.
+export function timeLocal(serverTime) {
+	return convertTimeOfDay(serverTime, 'Asia/Calcutta', dayjs.tz.guess());
+}
+
+export function timeServer(localTime) {
+	return convertTimeOfDay(localTime, dayjs.tz.guess(), 'Asia/Calcutta');
+}
+
+function convertTimeOfDay(time, from, to) {
+	const today = dayjs().format('YYYY-MM-DD');
+	return dayjs.tz(`${today} ${time}`, from).tz(to).format('HH:mm');
 }
 
 export function dayjsFloorToMinutes(d, interval) {

@@ -12,6 +12,8 @@ export default {
 		'modelValue',
 		'isPrivateBenchSite',
 		'isDedicatedServerSite',
+		'serverPlanPrice',
+		'serverSupportQuotaAvailable',
 		'selectedCluster',
 		'selectedApps',
 		'selectedVersion',
@@ -38,7 +40,12 @@ export default {
 				plans = plans.filter((plan) => plan.private_benches);
 			}
 			if (this.isDedicatedServerSite) {
-				plans = plans.filter((plan) => plan.dedicated_server_plan);
+				plans = plans.filter(
+					(plan) =>
+						plan.dedicated_server_plan &&
+						(!plan.restrict_based_on_dedicated_server_plan ||
+							this.serverPlanPrice >= plan.minimum_server_price_usd),
+				);
 			} else {
 				plans = plans.filter((plan) => !plan.dedicated_server_plan);
 			}
@@ -105,6 +112,7 @@ export default {
 			return plans.map((plan) => {
 				return {
 					...plan,
+					sublabel: plan.plan_description || null,
 					features: [
 						{
 							label: `${this.$format.plural(
@@ -145,6 +153,41 @@ export default {
 					].filter((feature) => feature.condition ?? true),
 				};
 			});
+		},
+	},
+	watch: {
+		plans: {
+			immediate: true,
+			handler: function (plans) {
+				if (!this.isDedicatedServerSite) return;
+
+				if (!plans.length) return;
+
+				const bestPlan = this.getBestDedicatedSitePlan();
+
+				if (bestPlan) {
+					this.currentPlan = bestPlan;
+				}
+			},
+		},
+	},
+	methods: {
+		// Currently best plan is determined based on warranty and CPU time only (may change later)
+		getBestDedicatedSitePlan() {
+			let filteredPlans = this.plans;
+
+			if (this.serverSupportQuotaAvailable) {
+				filteredPlans = filteredPlans.filter((plan) => plan.support_included);
+			}
+
+			const bestPlan = filteredPlans.reduce((best, curr) => {
+				return parseFloat(curr.cpu_time_per_day) >
+					parseFloat(best.cpu_time_per_day)
+					? curr
+					: best;
+			});
+
+			return bestPlan;
 		},
 	},
 };

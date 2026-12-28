@@ -1,10 +1,10 @@
 <template>
 	<Dialog
 		:options="{
-			title: 'Schedule Backup',
+			title: 'Take Backup',
 			actions: [
 				{
-					label: 'Schedule Backup',
+					label: 'Start Backup',
 					loading: this.site?.backup?.loading,
 					variant: 'solid',
 					onClick: scheduleBackup,
@@ -16,12 +16,6 @@
 	>
 		<template #body-content>
 			<div class="flex flex-col gap-3">
-				<p
-					class="text-md text-base text-gray-800"
-					v-if="!this.$site?.doc?.allow_physical_backup_by_user"
-				>
-					Are you sure you want to backup your site ?
-				</p>
 				<AlertBanner
 					v-if="this.$site?.doc?.allow_physical_backup_by_user"
 					title="Backup can cause some downtime on your site. It depends on the size of your database."
@@ -39,12 +33,20 @@
 					</FormControl>
 				</div>
 
-				<div v-if="this.$site?.doc?.allow_physical_backup_by_user">
+				<div class="flex flex-col gap-3">
 					<FormControl
 						variant="outline"
 						type="checkbox"
 						label="Backup Public & Private Files"
 						v-model="includeFiles"
+						:disabled="isPhysical"
+					>
+					</FormControl>
+					<FormControl
+						variant="outline"
+						type="checkbox"
+						label="Upload to S3 (Offsite)"
+						v-model="isOffsite"
 						:disabled="isPhysical"
 					>
 					</FormControl>
@@ -79,12 +81,14 @@ export default {
 			show: true,
 			isPhysical: false,
 			includeFiles: true,
+			isOffsite: false,
 		};
 	},
 	watch: {
 		isPhysical(newValue) {
 			if (newValue == true) {
 				this.includeFiles = false;
+				this.isOffsite = false;
 			}
 		},
 	},
@@ -108,9 +112,10 @@ export default {
 			let site_backup_promise = this.$site.backup.submit({
 				with_files: this.includeFiles,
 				physical: this.isPhysical,
+				offsite: this.isOffsite,
 			});
 			toast.promise(site_backup_promise, {
-				loading: 'Scheduling backup...',
+				loading: 'Taking backup...',
 				success: () => {
 					this.show = false;
 					if (this.onScheduleBackupSuccess) {
@@ -121,7 +126,7 @@ export default {
 							params: { name: this.$site.doc.name },
 						});
 					}
-					return 'Backup scheduled successfully.';
+					return 'Backup taken successfully.';
 				},
 				error: (e) => getToastErrorMessage(e),
 			});
