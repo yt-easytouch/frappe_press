@@ -50,16 +50,16 @@ onMounted(() => {
 		}"
 	>
 		<aside
-			class="p-2 gap-1 flex md:flex-col"
+			class="p-2"
 			:class="{
-				'w-full border-b': isMobile(),
+				'ml-5 mt-5 w-60 divide-y rounded-sm border': isMobile(),
 			}"
 		>
 			<template v-for="tab in tabs">
 				<router-link
 					:to="{ name: tab.value }"
-					class="px-2 py-1.5 md:pr-15 flex cursor-pointer text-base text-ink-gray-5 md:rounded hover:bg-surface-gray-1"
-					active-class="bg-surface-gray-1 text-ink-gray-9 rounded"
+					class="py-2 pr-15 flex cursor-pointer text-base text-ink-gray-5 rounded hover:bg-surface-gray-1 px-3.5"
+					active-class="bg-surface-gray-2 text-ink-gray-9"
 				>
 					{{ tab.label }}
 				</router-link>

@@ -76,7 +76,7 @@ export default {
 					{
 						label: 'Table',
 						fieldname: 'table',
-						class: 'text-ink-gray-6',
+						class: 'text-gray-600',
 						align: 'left',
 						width: '200px',
 					},

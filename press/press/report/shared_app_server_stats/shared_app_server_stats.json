@@ -23,10 +23,10 @@
    "role": "System Manager"
   },
   {
-   "role": "Press User"
+   "role": "Press Admin"
   },
   {
-   "role": "Press User"
+   "role": "Press Member"
   }
  ]
 }

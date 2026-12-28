@@ -20,16 +20,10 @@
     content: "{{ certificate_intermediate_chain }}"
     dest: /home/frappe/agent/tls/chain.pem
 
-- name: Reload NGINX
-  command: nginx -s reload
-  ignore_errors: yes
-  register: nginx_reload
-
-- name: Restart NGINX if not running
+- name: Restart NGINX
   service:
     name: nginx
     state: restarted
-  when: nginx_reload is failed
 
 - name: Copy ProxySQL TLS (Private Key)
   copy:
@@ -56,7 +50,7 @@
   when: is_proxy_server | bool
 
 - name: Enable ProxySQL Auditing
-  community.mysql.mysql_query:
+  mysql_query:
     login_user: frappe
     login_password: "{{ proxysql_admin_password }}"
     login_host: 127.0.0.1

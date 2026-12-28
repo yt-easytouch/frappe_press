@@ -24,7 +24,7 @@
    "role": "System Manager"
   },
   {
-   "role": "Press User"
+   "role": "Press Admin"
   }
  ],
  "timeout": 3000

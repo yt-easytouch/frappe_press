@@ -7,15 +7,15 @@
 		}"
 	>
 		<template #body-content>
-			<div v-if="appDoc.doc.status === 'In Review'">
-				<p class="text-p-base text-ink-gray-7">
+			<div v-if="appDoc.doc.review_stage === 'Ready for Review'">
+				<p class="text-p-base text-gray-700">
 					Your app is sent for review to our team. Please wait for the review to
 					be completed.
 				</p>
 			</div>
 			<ObjectList v-else :options="listOptions" />
 		</template>
-		<template #actions v-if="appDoc.doc.status !== 'In Review'">
+		<template #actions v-if="appDoc.doc.review_stage !== 'Ready for Review'">
 			<Button
 				class="w-full"
 				variant="solid"

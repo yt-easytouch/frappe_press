@@ -18,41 +18,33 @@ class PaymentDueExtension(Document):
 		amended_from: DF.Link | None
 		extension_date: DF.Date
 		reason: DF.SmallText
-		status: DF.Literal["Draft", "Active", "Expired"]
 		team: DF.Link
 	# end: auto-generated types
 
 	def validate(self):
 		if self.extension_date < frappe.utils.today():
-			frappe.throw("The extension date must be today or later. Please pick a future date.")
+			frappe.throw("Extension date cannot be in the past")
 
 	def before_insert(self):
 		if frappe.db.exists(
 			"Payment Due Extension",
 			{"team": self.team, "docstatus": 1, "extension_date": (">=", frappe.utils.today())},
 		):
-			frappe.throw(
-				"This team already has an active payment due extension. Please use or update the existing extension instead of creating another."
-			)
-
-	def before_submit(self):
-		if self.status != "Active":
-			self.status = "Active"
+			frappe.throw("An active Payment due extension record already exists for this team")
 
 	def on_submit(self):
 		frappe.db.set_value("Team", self.team, "extend_payment_due_suspension", 1)
-		frappe.get_doc("Team", self.team).unsuspend_sites(reason=self.reason)
-
-	def expire(self):
-		frappe.db.set_value("Payment Due Extension", self.name, "status", "Expired")
+	
+	def on_cancel(self):
 		frappe.db.set_value("Team", self.team, "extend_payment_due_suspension", 0)
 
 
 def remove_payment_due_extension():
 	extensions = frappe.get_all(
 		"Payment Due Extension",
-		{"docstatus": 1, "extension_date": ("<", frappe.utils.today()), "status": "Active"},
-		pluck="name",
+		{"docstatus": 1, "extension_date": ("<", frappe.utils.today())},
+		pluck="team",
 	)
-	for name in extensions:
-		frappe.get_doc("Payment Due Extension", name).expire()
+	for team in extensions:
+		frappe.db.set_value("Team", team, "extend_payment_due_suspension", 0)
+		frappe.db.commit()

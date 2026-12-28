@@ -13,4 +13,3 @@
     - role: filebeat
     - role: docker
     - role: plausible
-    - role: fail2ban

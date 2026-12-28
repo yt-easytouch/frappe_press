@@ -28,13 +28,11 @@
 					<p><span class="font-medium">Resource:</span> {{ props.docname }}</p>
 					<p>
 						<span class="font-medium">Expiry:</span>
-						<Tooltip :text="dayjsLocal(status.data?.until).format('LLLL')">
-							<span>{{ dayjsLocal(status.data?.until).fromNow() }}</span>
-						</Tooltip>
+						{{ dayjs(status.data?.until).fromNow() }}
 					</p>
 				</div>
 				<div class="rounded-sm border divide-y">
-					<div class="grid grid-cols-5 font-medium bg-surface-gray-1 divide-x">
+					<div class="grid grid-cols-5 font-medium bg-gray-50 divide-x">
 						<div class="col-span-2 py-2 px-3">Permission</div>
 						<div class="col-span-1 py-2 px-3">Granted</div>
 						<div class="col-span-2 py-2 px-3">Expiry</div>
@@ -50,12 +48,7 @@
 							{{ permission.allowed ? 'Yes' : 'No' }}
 						</div>
 						<div class="col-span-2 py-2 px-3">
-							<Tooltip
-								v-if="permission.until"
-								:text="dayjsLocal(permission.until).format('LLLL')"
-							>
-								<span>{{ dayjsLocal(permission.until).fromNow() }}</span>
-							</Tooltip>
+							{{ permission.until && dayjs(permission.until).fromNow() }}
 						</div>
 					</div>
 				</div>
@@ -65,9 +58,9 @@
 </template>
 
 <script setup lang="ts">
-import { createResource, Tooltip } from 'frappe-ui';
+import { createResource } from 'frappe-ui';
 import { ref } from 'vue';
-import { dayjsLocal } from '../utils/dayjs';
+import dayjs from '../utils/dayjs';
 
 const props = defineProps<{
 	doctype: string;

@@ -9,7 +9,6 @@ import re
 from contextlib import suppress
 from datetime import date
 from typing import TYPE_CHECKING, Any, Literal
-from urllib.parse import urlencode
 
 import frappe
 import frappe.utils
@@ -40,8 +39,6 @@ if TYPE_CHECKING:
 
 
 APPS_LIST_REGEX = re.compile(r"\[.*\]")
-# The agent's default job timeout, which restores got before they sent their own
-MINIMUM_RESTORE_TIMEOUT = 4 * 3600
 
 
 class Agent:
@@ -141,14 +138,6 @@ class Agent:
 			as_dict=True,
 		)
 
-	def _get_restore_timeout(self, site: "Site") -> int:
-		"""Backup timeout of the site the backup was taken from, falling back to this site's."""
-		origin_site = site.remote_database_file and frappe.db.get_value(
-			"Remote File", site.remote_database_file, "site"
-		)
-		origin_timeout = origin_site and frappe.db.get_value("Site", origin_site, "backup_timeout")
-		return max(origin_timeout or site.backup_timeout or 0, MINIMUM_RESTORE_TIMEOUT)
-
 	def new_site(self, site, create_user: dict | None = None):
 		apps = [app.app for app in site.apps]
 
@@ -184,21 +173,15 @@ class Agent:
 		)
 
 	def restore_site(self, site: "Site", skip_failing_patches=False):
-		from press.utils import sanitize_config
-
 		site.check_space_on_server_for_restore()
 		apps = [app.app for app in site.apps]
-		public_link, private_link, database_link, sanitized_config_content = None, None, None, None
+		public_link, private_link, database_link = None, None, None
 		if site.remote_database_file:
 			database_link = frappe.get_doc("Remote File", site.remote_database_file).download_link
 		if site.remote_public_file:
 			public_link = frappe.get_doc("Remote File", site.remote_public_file).download_link
 		if site.remote_private_file:
 			private_link = frappe.get_doc("Remote File", site.remote_private_file).download_link
-		if site.remote_config_file:
-			config_content = frappe.get_doc("Remote File", site.remote_config_file).get_content()
-			sanitized_config_content = sanitize_config(config_content) if config_content else None
-			sanitized_config_content.update({"maintenance_mode": 0}) if sanitized_config_content else None
 
 		data = {
 			"apps": apps,
@@ -207,10 +190,8 @@ class Agent:
 			"database": database_link,
 			"public": public_link,
 			"private": private_link,
-			"sanitized_config_content": sanitized_config_content,
 			"skip_failing_patches": skip_failing_patches,
 			"managed_database_config": self._get_managed_db_config(site),
-			"agent_job_timeout": self._get_restore_timeout(site),
 		}
 
 		return self.create_agent_job(
@@ -279,7 +260,7 @@ class Agent:
 			site=site.name,
 		)
 
-	def new_site_from_backup(self, site: "Site", skip_failing_patches=False, skip_migrate=False):
+	def new_site_from_backup(self, site: "Site", skip_failing_patches=False):
 		site.check_space_on_server_for_restore()
 		apps = [app.app for app in site.apps]
 
@@ -319,9 +300,7 @@ class Agent:
 			"public": public_link,
 			"private": private_link,
 			"skip_failing_patches": skip_failing_patches,
-			"skip_migrate": skip_migrate,
 			"managed_database_config": self._get_managed_db_config(site),
-			"agent_job_timeout": self._get_restore_timeout(site),
 		}
 
 		return self.create_agent_job(
@@ -403,16 +382,6 @@ class Agent:
 		return self.create_agent_job(
 			"Deactivate Site",
 			f"benches/{site.bench}/sites/{site.name}/deactivate",
-			bench=site.bench,
-			site=site.name,
-			reference_doctype=reference_doctype,
-			reference_name=reference_name,
-		)
-
-	def fix_global_search(self, site, reference_doctype=None, reference_name=None):
-		return self.create_agent_job(
-			"Fix global search",
-			f"benches/{site.bench}/sites/{site.name}/fix_global_search",
 			bench=site.bench,
 			site=site.name,
 			reference_doctype=reference_doctype,
@@ -608,10 +577,7 @@ class Agent:
 				{
 					"keep_files_locally_after_offsite_backup": bool(
 						frappe.get_value("Server", site.server, "keep_files_on_server_in_offsite_backup")
-					),
-					# Streaming only applies to offsite backups (agent streams the
-					# artifacts straight to S3), so only send it for offsite jobs.
-					"stream": site.is_streaming_backup_supported(),
+					)
 				}
 			)
 
@@ -650,7 +616,7 @@ class Agent:
 			"name": domain.domain,
 			"target": domain.site,
 			"certificate": {
-				"privkey.pem": certificate.get_private_key(),
+				"privkey.pem": certificate.private_key,
 				"fullchain.pem": certificate.full_chain,
 				"chain.pem": certificate.intermediate_chain,
 			},
@@ -959,7 +925,7 @@ class Agent:
 		return self.request("DELETE", path, data, raises=raises)
 
 	def _make_req(self, method, path, data, files, agent_job_id):
-		url = self.get_request_url(path)
+		url = self._get_request_url(path)
 		password = get_decrypted_password(self.server_type, self.server, "agent_password")
 		headers = {"Authorization": f"bearer {password}", "X-Agent-Job-Id": agent_job_id}
 
@@ -999,27 +965,19 @@ class Agent:
 					response=response,
 				)
 			return json_response
-		except requests.JSONDecodeError as exc:
-			# Non-JSON body, e.g. nginx's 502 page when agent is down. Must come before
-			# the ValueError clause below, which would otherwise swallow it.
-			if response.status_code in (502, 503, 504):
-				# nginx couldn't reach agent at all. Record the failure so we stop hitting it.
-				self.log_request_failure(exc)
-				self.handle_exception(agent_job, exc)
-			else:
-				# One endpoint misbehaved (e.g. Flask's HTML 500 page). The server is still
-				# up, so don't block every other job on it.
-				self.handle_request_failure(agent_job, response)
-			log_error(
-				title="Agent Request Exception",
-				result=getattr(response, "text", None),
-			)
 		except (HTTPError, TypeError, ValueError):
 			self.handle_request_failure(agent_job, response)
 			log_error(
 				title="Agent Request Result Exception",
 				result=json_response or getattr(response, "text", None),
 			)
+		except requests.JSONDecodeError as exc:
+			if response and response.status_code >= 500:
+				self.log_request_failure(exc)
+				self.handle_exception(agent_job, exc)
+				log_error(
+					title="Agent Request Exception",
+				)
 		except Exception as exc:
 			self.log_request_failure(exc)
 			self.handle_exception(agent_job, exc)
@@ -1053,9 +1011,8 @@ class Agent:
 					"failure_count": 1,
 				}
 			)
-			if self.server_type == "Server" and not frappe.db.get_value(
-				self.server_type, self.server, "is_primary"
-			):
+			is_primary = frappe.db.get_value(self.server_type, self.server, "is_primary")
+			if self.server_type == "Server" and not is_primary:
 				# Don't create agent request failures for secondary servers
 				# Since we try to connect to them frequently after IP changes
 				return
@@ -1063,7 +1020,7 @@ class Agent:
 			frappe.new_doc("Agent Request Failure", **fields).insert(ignore_permissions=True)
 
 	def raw_request(self, method, path, data=None, raises=True, timeout=None):
-		url = self.get_request_url(path)
+		url = self._get_request_url(path)
 		password = get_decrypted_password(self.server_type, self.server, "agent_password")
 		headers = {"Authorization": f"bearer {password}"}
 		timeout = timeout or (10, 30)
@@ -1073,7 +1030,7 @@ class Agent:
 			response.raise_for_status()
 		return json_response
 
-	def get_request_url(self, path):
+	def _get_request_url(self, path):
 		if self.server_type in ("Server", "Database Server"):
 			proxy = None
 			server_ip, server_private_ip, server_cluster = frappe.db.get_value(
@@ -1142,7 +1099,6 @@ Response: {reason or getattr(result, "text", "Unknown")}
 		host=None,
 		reference_doctype=None,
 		reference_name=None,
-		deduplicate=True,
 	):
 		"""
 		Check if job already exists in Undelivered, Pending, Running state
@@ -1153,7 +1109,7 @@ Response: {reason or getattr(result, "text", "Unknown")}
 			"Press Settings", "disable_agent_job_deduplication", cache=True
 		)
 
-		if deduplicate and not disable_agent_job_deduplication:
+		if not disable_agent_job_deduplication:
 			existing_job = self.get_similar_in_execution_job(
 				job_type, path, bench, site, code_server, upstream, host, method
 			)
@@ -1234,21 +1190,6 @@ Response: {reason or getattr(result, "text", "Unknown")}
 	def cancel_job(self, id):
 		return self.post(f"jobs/{id}/cancel")
 
-	def fetch_site_backup_jobs(self, site: str, start: str, end: str):
-		"""Queue a read of this server's job database for the backup audit trail.
-
-		The range rides in the path because job deduplication keys off it, and two
-		ranges for one site are different questions.
-		"""
-		query = urlencode({"site": site, "start": start, "end": end})
-		return self.create_agent_job(
-			"Fetch Backup Jobs",
-			f"server/backup-jobs?{query}",
-			site=site,
-			reference_doctype="Site",
-			reference_name=site,
-		)
-
 	def get_site_sid(self, site, user=None):
 		if user:
 			data = {"user": user}
@@ -1257,11 +1198,8 @@ Response: {reason or getattr(result, "text", "Unknown")}
 			result = self.get(f"benches/{site.bench}/sites/{site.name}/sid")
 		return result and result.get("sid")
 
-	def get_site_info(self, site, database_only=False):
-		path = f"benches/{site.bench}/sites/{site.name}/info"
-		if database_only:
-			path += "?database_only=1"
-		result = self.get(path)
+	def get_site_info(self, site):
+		result = self.get(f"benches/{site.bench}/sites/{site.name}/info")
 		if result:
 			return result["data"]
 		return None
@@ -1401,15 +1339,6 @@ Response: {reason or getattr(result, "text", "Unknown")}
 			reference_name=reference_name,
 		)
 
-	def run_patch_build(self, data: dict):
-		return self.create_agent_job(
-			"Run Patch Build",
-			"builder/patch_build",
-			data=data,
-			reference_doctype="Deploy Candidate Build",
-			reference_name=data.get("deploy_candidate_build"),
-		)
-
 	def call_supervisorctl(self, bench: str, action: str, programs: list[str]):
 		return self.create_agent_job(
 			"Call Bench Supervisorctl",
@@ -1507,16 +1436,6 @@ Response: {reason or getattr(result, "text", "Unknown")}
 		return self.post(
 			f"benches/{site.bench}/sites/{site.name}/database/processes",
 			data={
-				"mariadb_root_password": get_mariadb_root_password(site),
-			},
-		)
-
-	def fetch_database_locks(self, site):
-		database_server: DatabaseServer = frappe.get_doc("Database Server", self.server)
-		return self.post(
-			"database/locks",
-			data={
-				"private_ip": database_server.private_ip,
 				"mariadb_root_password": get_mariadb_root_password(site),
 			},
 		)
@@ -1689,24 +1608,6 @@ Response: {reason or getattr(result, "text", "Unknown")}
 			"Upload Binlogs To S3",
 			"/database/binlogs/upload",
 			data={"binlogs": binlogs, "offsite": offsite_config},
-		)
-
-	def upload_audit_logs_to_s3(self, database_server: DatabaseServer):
-		if self.server_type != "Database Server":
-			return NotImplementedError("Only Database Server supports this method")
-
-		cluster = frappe.get_value("Database Server", self.server, "cluster")
-		# Binlogs use the bare server name as prefix, so audit logs get their own keyspace
-		offsite_config = self._get_offsite_backup_config(cluster, backups_path=f"{self.server}/audit")
-
-		return self.create_agent_job(
-			"Upload Audit Logs To S3",
-			"/database/audit-logs/upload",
-			data={
-				"private_ip": database_server.private_ip,
-				"mariadb_root_password": database_server.get_password("mariadb_root_password"),
-				"offsite": offsite_config,
-			},
 		)
 
 	def add_binlogs_to_indexer(self, binlogs):
@@ -1896,9 +1797,7 @@ Response: {reason or getattr(result, "text", "Unknown")}
 		if offsite_config:
 			data.update({"offsite": offsite_config})
 		else:
-			frappe.throw(
-				"Offsite Backups aren't set up yet. Please configure offsite backup storage in Press Settings before taking an offsite backup."
-			)
+			frappe.throw("Offsite Backups aren't setup yet")
 
 		return self.create_agent_job(
 			"Backup Database From Snapshot",
@@ -1927,9 +1826,7 @@ Response: {reason or getattr(result, "text", "Unknown")}
 		if offsite_config:
 			data.update({"offsite": offsite_config})
 		else:
-			frappe.throw(
-				"Offsite Backups aren't set up yet. Please configure offsite backup storage in Press Settings before taking an offsite backup."
-			)
+			frappe.throw("Offsite Backups aren't setup yet")
 
 		return self.create_agent_job(
 			"Backup Files From Snapshot",
@@ -2050,14 +1947,13 @@ Response: {reason or getattr(result, "text", "Unknown")}
 			reference_name=reference_name,
 		)
 
-	def update_nginx_access(self, ip_accept: list[str], ip_drop: list[str], proxy_ip: str) -> AgentJob:
+	def update_nginx_access(self, ip_accept: list[str], ip_drop: list[str]) -> AgentJob:
 		return self.create_agent_job(
 			"Update Nginx Access",
 			"/server/update-nginx-access",
 			data={
 				"ip_accept": ip_accept,
 				"ip_drop": ip_drop,
-				"proxy_ip": proxy_ip,
 			},
 		)
 
@@ -2065,8 +1961,8 @@ Response: {reason or getattr(result, "text", "Unknown")}
 		from press.press.doctype.site_backup.site_backup import get_backup_bucket
 
 		settings = frappe.get_single("Press Settings")
-		backup_bucket_config = get_backup_bucket(cluster, region=True)
-		bucket_name = backup_bucket_config.get("name")
+		backup_bucket = get_backup_bucket(cluster, region=True)
+		bucket_name = backup_bucket.get("name") if isinstance(backup_bucket, dict) else backup_bucket
 
 		if not (settings.aws_s3_bucket or bucket_name):
 			return None
@@ -2074,9 +1970,7 @@ Response: {reason or getattr(result, "text", "Unknown")}
 		auth = {
 			"ACCESS_KEY": settings.offsite_backups_access_key_id,
 			"SECRET_KEY": settings.get_password("offsite_backups_secret_access_key"),
-			"REGION": backup_bucket_config.get("region"),
-			"PROVIDER": backup_bucket_config.get("provider"),
-			"ENDPOINT_URL": backup_bucket_config.get("endpoint_url"),
+			"REGION": backup_bucket.get("region") if isinstance(backup_bucket, dict) else "",
 		}
 
 		return {

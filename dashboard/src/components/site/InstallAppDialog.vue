@@ -130,13 +130,13 @@ export default {
 					{
 						label: 'Repo',
 						fieldname: 'repository_owner',
-						class: 'text-ink-gray-6',
+						class: 'text-gray-600',
 						width: '10rem',
 					},
 					{
 						label: 'Branch',
 						fieldname: 'branch',
-						class: 'text-ink-gray-6',
+						class: 'text-gray-600',
 						width: '10rem',
 					},
 					{

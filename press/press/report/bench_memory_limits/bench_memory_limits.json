@@ -32,13 +32,13 @@
  "report_type": "Script Report",
  "roles": [
   {
-   "role": "Press User"
+   "role": "Press Admin"
   },
   {
    "role": "System Manager"
   },
   {
-   "role": "Press User"
+   "role": "Press Member"
   },
   {
    "role": "Site Manager"

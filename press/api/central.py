@@ -8,10 +8,10 @@ from press.api.account import get_account_request_from_key
 
 
 @frappe.whitelist(allow_guest=True)
-def options_for_regional_data(key: str):
+def options_for_regional_data(key):
 	account_request = get_account_request_from_key(key)
 	if not account_request:
-		frappe.throw("This link is invalid or has expired. Please request a new one and try again.")
+		frappe.throw("Invalid or Expired Key")
 
 	data = {
 		"languages": frappe.db.get_all("Language", ["language_name", "language_code"]),

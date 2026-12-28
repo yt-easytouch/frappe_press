@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import urllib
 import urllib.parse
 from contextlib import suppress
@@ -55,9 +54,7 @@ class ProductTrialRequest(Document):
 			"Error",
 			"Expired",
 		]
-		status_updated_on: DF.Datetime | None
 		team: DF.Link | None
-		tracked_agent_jobs: DF.Code | None
 	# end: auto-generated types
 
 	dashboard_fields = ("site", "status", "product_trial", "domain")
@@ -69,24 +66,7 @@ class ProductTrialRequest(Document):
 			"Update Site Configuration": "Configuring your site",
 			"Enable Scheduler": "Finalizing your setup",
 			"Bench Setup Nginx": "Finalizing your setup",
-			"Bench Setup NGINX": "Finalizing your setup",
 			"Reload Nginx": "Almost there",
-			"Reload NGINX": "Almost there",
-		},
-		"Update Site Configuration": {
-			"Update Site Configuration": "Configuring your site",
-		},
-		"Add Domain to Upstream": {
-			"Add Site File to Upstream Directory": "Configuring your domain",
-			"Reload Nginx": "Finalizing your setup",
-			"Reload NGINX": "Finalizing your setup",
-		},
-		"Add Domain": {
-			"Update Site Configuration": "Configuring your domain",
-			"Bench Setup Nginx": "Finalizing your setup",
-			"Bench Setup NGINX": "Finalizing your setup",
-			"Reload Nginx": "Almost there",
-			"Reload NGINX": "Almost there",
 		},
 	}
 
@@ -153,142 +133,6 @@ class ProductTrialRequest(Document):
 		except Exception as e:
 			self.db_set({"is_site_accessible": "No", "error": str(e)})
 
-	def add_agent_job(self, agent_job, purpose: str | None = None, required_for_completion: bool = True):
-		if not agent_job:
-			return
-
-		agent_job_name = getattr(agent_job, "name", agent_job)
-		tracked_agent_jobs = self.get_tracked_agent_jobs()
-		if any(row.get("agent_job") == agent_job_name for row in tracked_agent_jobs):
-			return
-
-		job_type = getattr(agent_job, "job_type", None) or frappe.db.get_value(
-			"Agent Job", agent_job_name, "job_type"
-		)
-		tracked_agent_jobs.append(
-			{
-				"agent_job": agent_job_name,
-				"job_type": job_type,
-				"purpose": purpose or job_type,
-				"required_for_completion": required_for_completion,
-				"sequence": len(tracked_agent_jobs) + 1,
-			}
-		)
-		self.tracked_agent_jobs = json.dumps(tracked_agent_jobs, indent=2)
-
-		if required_for_completion and not self.agent_job:
-			self.agent_job = agent_job_name
-
-	def add_agent_jobs(self, agent_jobs):
-		for agent_job in agent_jobs or []:
-			self.add_agent_job(**agent_job)
-
-	def get_tracked_agent_jobs(self) -> list[dict]:
-		if not self.tracked_agent_jobs:
-			return []
-
-		try:
-			tracked_agent_jobs = frappe.parse_json(self.tracked_agent_jobs) or []
-		except Exception:
-			with suppress(Exception):
-				frappe.log_error(
-					title="Product Trial Request Tracked Agent Jobs Parse Error",
-					message=frappe.get_traceback(with_context=True),
-					reference_doctype=self.doctype,
-					reference_name=self.name,
-				)
-			return []
-
-		if not isinstance(tracked_agent_jobs, list):
-			with suppress(Exception):
-				frappe.log_error(
-					title="Product Trial Request Tracked Agent Jobs Invalid Data",
-					message=f"Expected list, got {type(tracked_agent_jobs).__name__}: {self.tracked_agent_jobs}",
-					reference_doctype=self.doctype,
-					reference_name=self.name,
-				)
-			return []
-		return [row for row in tracked_agent_jobs if isinstance(row, dict)]
-
-	def get_required_agent_job_names(self) -> list[str]:
-		tracked_agent_jobs = self.get_tracked_agent_jobs()
-		if tracked_agent_jobs:
-			required_agent_jobs = [
-				row["agent_job"]
-				for row in sorted(tracked_agent_jobs, key=lambda row: row.get("sequence") or 0)
-				if row.get("required_for_completion") and row.get("agent_job")
-			]
-			if required_agent_jobs:
-				return required_agent_jobs
-
-		return [self.agent_job] if self.agent_job else []
-
-	def get_current_agent_job(self) -> str | None:
-		agent_jobs = self.get_required_agent_job_names()
-		if not agent_jobs:
-			return self.agent_job
-
-		for agent_job in agent_jobs:
-			status = frappe.db.get_value("Agent Job", agent_job, "status")
-			if status != "Success":
-				return agent_job
-		return agent_jobs[-1]
-
-	def has_failed_required_agent_job(self) -> bool:
-		agent_jobs = self.get_required_agent_job_names()
-		if not agent_jobs:
-			return False
-		return bool(
-			frappe.db.exists(
-				"Agent Job",
-				{
-					"name": ("in", agent_jobs),
-					"status": ("in", ["Failure", "Delivery Failure"]),
-				},
-			)
-		)
-
-	def required_agent_jobs_complete(self) -> bool:
-		agent_jobs = self.get_required_agent_job_names()
-		if not agent_jobs:
-			return True
-
-		completed_jobs = frappe.db.count(
-			"Agent Job",
-			{
-				"name": ("in", agent_jobs),
-				"status": "Success",
-			},
-		)
-		return completed_jobs == len(agent_jobs)
-
-	def update_status_from_agent_jobs(self, error=None):
-		if error:
-			self.status = "Error"
-			self.error = error
-			self.save(ignore_permissions=True)
-			return False
-
-		if self.has_failed_required_agent_job():
-			self.status = "Error"
-			self.save(ignore_permissions=True)
-			return False
-
-		if not self.required_agent_jobs_complete():
-			return False
-
-		self.status = "Site Created"
-		if not self.site_creation_completed_on:
-			self.site_creation_completed_on = now_datetime()
-		self.save(ignore_permissions=True)
-		return True
-
-	def before_save(self):
-		if self.has_value_changed("status"):
-			# `modified` moves on every later write - a subscription flag, an accessibility
-			# check at login - so anything asking when a request settled needs its own stamp
-			self.status_updated_on = now_datetime()
-
 	def after_insert(self):
 		self.capture_posthog_event("product_trial_request_created")
 
@@ -310,14 +154,7 @@ class ProductTrialRequest(Document):
 					# this is to create a webhook record in the site
 					# so that the user records can be synced with press
 					site: Site = frappe.get_doc("Site", self.site)
-					try:
-						site.create_sync_user_webhook()
-					except Exception:
-						log_error(
-							title="Sync User Webhook Creation Failed",
-							reference_doctype=self.doctype,
-							reference_name=self.name,
-						)
+					site.create_sync_user_webhook()
 
 	@frappe.whitelist()
 	def get_setup_wizard_payload(self):
@@ -371,7 +208,7 @@ class ProductTrialRequest(Document):
 	def validate_subdomain_and_domain(self, subdomain: str, domain: str):
 		validate_subdomain(subdomain)
 		if domain not in get_domains():
-			frappe.throw("The domain is invalid. Please enter a valid domain name.")
+			frappe.throw("Invalid domain")
 
 	@dashboard_whitelist()
 	def create_site(self, subdomain: str, domain: str):
@@ -393,7 +230,7 @@ class ProductTrialRequest(Document):
 			self.domain = f"{subdomain}.{domain}"
 			cluster = frappe.db.get_value("Root Domain", domain, "default_cluster")
 			self.cluster = cluster
-			site, agent_jobs, is_standby_site = product.setup_trial_site(
+			site, agent_job_name, is_standby_site = product.setup_trial_site(
 				subdomain=subdomain,
 				domain=domain,
 				team=self.team,
@@ -401,19 +238,14 @@ class ProductTrialRequest(Document):
 				account_request=self.account_request,
 			)
 			self.is_standby_site = is_standby_site
+			self.agent_job = agent_job_name
 			self.site = site.name
-			self.add_agent_jobs(agent_jobs)
 			if not is_standby_site:
 				self.is_subscription_created = 1
 			self.save()
 
 			if is_standby_site:
 				self.prefill_setup_wizard_data()
-				if self.required_agent_jobs_complete():
-					self.update_status_from_agent_jobs()
-				elif self.site != self.domain:
-					self.status = "Adding Domain"
-					self.save()
 
 			user_mail = frappe.db.get_value("Team", self.team, "user")
 			frappe.get_doc(
@@ -439,32 +271,16 @@ class ProductTrialRequest(Document):
 
 	@dashboard_whitelist()
 	def get_progress(self, current_progress=None):  # noqa: C901
-		try:
-			current_progress = float(current_progress or 10)
-		except (TypeError, ValueError):
-			current_progress = 10.0
-		if agent_job := self.get_current_agent_job():
-			agent_job_data = frappe.db.get_value(
-				"Agent Job",
-				{"name": agent_job, "site": self.site},
-				["name", "status", "job_type"],
-				as_dict=True,
-			)
+		current_progress = current_progress or 10
+		if self.agent_job:
+			filters = {"name": self.agent_job, "site": self.site}
 		else:
-			agent_job_data = frappe.db.get_value(
-				"Agent Job",
-				{"site": self.site, "job_type": ["in", ["New Site", "Rename Site"]]},
-				["name", "status", "job_type"],
-				as_dict=True,
-			)
-
-		job_name = agent_job_data.name if agent_job_data else None
-		status = agent_job_data.status if agent_job_data else None
-		job_type = agent_job_data.job_type if agent_job_data else None
-
-		if status in ("Failure", "Delivery Failure"):
-			return {"progress": current_progress, "current_step": self.status, "error": True}
-
+			filters = {"site": self.site, "job_type": ["in", ["New Site", "Rename Site"]]}
+		job_name, status, job_type = frappe.db.get_value(
+			"Agent Job",
+			filters,
+			["name", "status", "job_type"],
+		)
 		if status == "Success":
 			if self.status == "Site Created":
 				return {"progress": 100, "current_step": self.status}
@@ -493,13 +309,13 @@ class ProductTrialRequest(Document):
 						step.step_name, step.step_name
 					)
 					break
-			return {"progress": progress + 0.1, "current_step": current_running_step or self.status}
+			return {"progress": progress + 0.1, "current_step": current_running_step}
 
 		if self.status == "Error":
-			return {"progress": current_progress, "current_step": self.status, "error": True}
+			return {"progress": current_progress, "error": True}
 
 		# If agent job is undelivered, pending
-		return {"progress": current_progress + 0.1, "current_step": self.status}
+		return {"progress": current_progress + 0.1}
 
 	def prefill_setup_wizard_data(self):
 		if self.status == "Prefilling Setup Wizard":
@@ -521,19 +337,6 @@ class ProductTrialRequest(Document):
 			)
 
 	@dashboard_whitelist()
-	def is_site_reachable(self) -> bool:
-		# A proxy that doesn't know the domain yet redirects to the dashboard instead
-		import requests
-
-		try:
-			response = requests.get(
-				f"https://{self.domain or self.site}/api/method/ping", allow_redirects=False, timeout=5
-			)
-		except requests.RequestException:
-			return False
-		return response.status_code == 200
-
-	@dashboard_whitelist()
 	def get_login_sid(self):
 		site: Site = frappe.get_doc("Site", self.site)
 		redirect_to_after_login = frappe.db.get_value(
@@ -541,7 +344,7 @@ class ProductTrialRequest(Document):
 			self.product_trial,
 			"redirect_to_after_login",
 		)
-		if site.additional_system_user_created and site.is_setup_wizard_complete():
+		if site.additional_system_user_created and site.setup_wizard_complete:
 			# go to setup wizard as admin only
 			# they'll log in as user after setup wizard
 			email = frappe.db.get_value("Team", self.team, "user")
@@ -576,7 +379,8 @@ def expire_long_pending_trial_requests():
 	frappe.db.set_value(
 		"Product Trial Request",
 		{"status": "Pending", "creation": ("<", add_to_date(now_datetime(), hours=-6))},
-		{"status": "Expired", "status_updated_on": now_datetime()},
+		"status",
+		"Expired",
 		update_modified=False,
 	)
 

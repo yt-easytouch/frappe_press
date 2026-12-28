@@ -18,7 +18,6 @@ if TYPE_CHECKING:
 	from collections.abc import Iterable
 
 	from press.press.doctype.proxy_server.proxy_server import ProxyServer
-	from press.press.doctype.tls_certificate.tls_certificate import TLSCertificate
 
 
 class RootDomain(Document):
@@ -198,37 +197,11 @@ class RootDomain(Document):
 
 	@frappe.whitelist()
 	def add_to_proxies(self):
-		if not frappe.db.exists(
-			"TLS Certificate",
-			{
-				"domain": self.name,
-			},
-		):
-			frappe.throw("Please obtain a TLS certificate for this domain before adding it to proxy servers.")
-
-		tls_ceritificate: TLSCertificate = frappe.get_doc("TLS Certificate", {"domain": self.name})
-		if not (
-			tls_ceritificate.certificate
-			and tls_ceritificate.private_key
-			and tls_ceritificate.intermediate_chain
-		):
-			frappe.throw(
-				"Please obtain a valid TLS certificate for this domain before adding it to proxy servers."
-			)
-
 		proxies = frappe.get_all("Proxy Server", {"status": "Active"}, pluck="name")
 		for proxy_name in proxies:
 			proxy: ProxyServer = frappe.get_doc("Proxy Server", proxy_name)
-			is_exist = False
-			for domain in proxy.domains:
-				if domain.domain == self.name:
-					is_exist = True
-					break
-
-			if not is_exist:
-				proxy.append("domains", {"domain": self.name})
-				proxy.save()
-
+			proxy.append("domains", {"domain": self.name})
+			proxy.save()
 			proxy.setup_wildcard_hosts()
 
 

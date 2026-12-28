@@ -1,5 +1,5 @@
 <template>
-	<ObjectList class="p-3" :options="logsOptions" />
+	<ObjectList class="p-5" :options="logsOptions" />
 </template>
 
 <script>
@@ -76,7 +76,7 @@ export default {
 						{
 							label: 'Size',
 							fieldname: 'size',
-							class: 'text-ink-gray-6',
+							class: 'text-gray-600',
 							format(value) {
 								return `${value} kB`;
 							},
@@ -92,7 +92,7 @@ export default {
 					actions: () => [
 						{
 							slots: {
-								prefix: () => h(LucideSparkleIcon, { class: 'size-4' }),
+								prefix: () => h(LucideSparkleIcon),
 							},
 							label: 'View in Log Browser',
 							onClick: () => {
@@ -112,7 +112,6 @@ export default {
 				};
 			} else {
 				return {
-					route: (row) => row.route,
 					data: () => [
 						{
 							title: 'Scheduler Logs',
@@ -191,11 +190,27 @@ export default {
 							fieldname: 'title',
 							width: 0.3,
 						},
+						{
+							label: '',
+							fieldname: 'action',
+							type: 'Button',
+							align: 'right',
+							Button: ({ row }) => {
+								return {
+									label: 'View',
+									type: 'primary',
+									iconRight: 'arrow-right',
+									onClick: () => {
+										this.$router.push(row.route);
+									},
+								};
+							},
+						},
 					],
 					actions: () => [
 						{
 							slots: {
-								prefix: () => h(LucideSparkleIcon, { class: 'size-4' }),
+								prefix: () => h(LucideSparkleIcon),
 							},
 							label: 'View in Log Browser',
 							onClick: () => {

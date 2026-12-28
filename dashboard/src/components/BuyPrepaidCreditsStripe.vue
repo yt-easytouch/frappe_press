@@ -7,7 +7,7 @@
 				'mt-4': step == 'Add Card Details',
 			}"
 		>
-			<span class="text-sm leading-4 text-ink-gray-7">
+			<span class="text-sm leading-4 text-gray-700">
 				Credit or Debit Card
 			</span>
 			<div class="form-input mt-2 block w-full pl-3" ref="card-element"></div>
@@ -15,7 +15,7 @@
 		</label>
 
 		<div v-if="step == 'Setting up Stripe'" class="mt-8 flex justify-center">
-			<Spinner class="h-4 w-4 text-ink-gray-6" />
+			<Spinner class="h-4 w-4 text-gray-600" />
 		</div>
 		<ErrorMessage
 			class="mt-2"
@@ -117,7 +117,7 @@ export default {
 						style: style,
 						classes: {
 							complete: '',
-							focus: 'bg-surface-gray-2',
+							focus: 'bg-gray-100',
 						},
 					});
 

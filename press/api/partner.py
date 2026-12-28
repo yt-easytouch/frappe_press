@@ -1,5 +1,4 @@
 import json
-from typing import Any
 
 import frappe
 from frappe.core.utils import find
@@ -14,7 +13,7 @@ from press.guards import role_guard
 from press.utils import get_current_team
 
 
-def is_lead_team(lead: str) -> bool:
+def is_lead_team(lead):
 	team = get_current_team()
 	if (frappe.db.get_value("Partner Lead", lead, "partner_team") == team) or is_system_user():
 		return True
@@ -23,7 +22,7 @@ def is_lead_team(lead: str) -> bool:
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def approve_partner_request(key: str) -> None:
+def approve_partner_request(key):
 	partner_request_doc = frappe.get_doc("Partner Approval Request", {"key": key})
 	if partner_request_doc and partner_request_doc.status == "Pending":
 		if partner_request_doc.approved_by_partner:
@@ -50,13 +49,13 @@ def approve_partner_request(key: str) -> None:
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def get_partner_request_status(team: str) -> str | None:
+def get_partner_request_status(team):
 	return frappe.db.get_value("Partner Approval Request", {"requested_by": team}, "status")
 
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def update_website_info(website_info: dict[str, Any]) -> None:
+def update_website_info(website_info):
 	from press.utils.billing import get_frappe_io_connection, is_frappe_auth_disabled
 
 	if is_frappe_auth_disabled():
@@ -72,7 +71,7 @@ def update_website_info(website_info: dict[str, Any]) -> None:
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def get_partner_details(partner_email: str) -> dict | None:
+def get_partner_details(partner_email):
 	from press.utils.billing import get_frappe_io_connection, is_frappe_auth_disabled
 
 	if is_frappe_auth_disabled():
@@ -108,52 +107,51 @@ def get_partner_details(partner_email: str) -> dict | None:
 	)
 	if data:
 		return data[0]
-	frappe.throw(
-		"We couldn't find partner details for your team. Please complete your partner onboarding, or contact the partnership team if you believe this is an error."
-	)
+	frappe.throw("Partner Details not found")
 	return None
 
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def update_company_logo() -> None:
-	team = get_current_team()
-	_file = frappe.get_doc(
-		{
-			"doctype": "File",
-			"attached_to_doctype": "Team",
-			"attached_to_name": team,
-			"attached_to_field": "company_logo",
-			"folder": "Home/Attachments",
-			"file_name": frappe.local.uploaded_filename,
-			"is_private": 0,
-			"content": frappe.local.uploaded_file,
-		}
-	)
-	_file.save(ignore_permissions=True)
-	frappe.db.set_value("Team", team, "company_logo", _file.file_url)
-
-
-@frappe.whitelist()
-@role_guard.api("partner")
-def send_link_certificate_request(user_email: str, certificate_type: str) -> None:
-	from press.partner.doctype.certificate_link_request.certificate_link_request import (
-		CertificateLinkRequest,
-	)
+def send_link_certificate_request(user_email, certificate_type):
+	if not frappe.db.exists(
+		"Partner Certificate", {"partner_member_email": user_email, "course": certificate_type}
+	):
+		frappe.throw(f"No certificate found for the {user_email} with given course")
 
 	team = get_current_team(get_doc=True)
-	CertificateLinkRequest.create_or_resend(team.name, user_email, certificate_type)
+
+	frappe.get_doc(
+		{
+			"doctype": "Certificate Link Request",
+			"partner_team": team.name,
+			"user_email": user_email,
+			"course": certificate_type,
+		}
+	).insert()
 
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def get_resource_url() -> str | None:
+def approve_certificate_link_request(key):
+	cert_req_doc = frappe.get_doc("Certificate Link Request", {"key": key})
+	cert_req_doc.status = "Approved"
+	cert_req_doc.save(ignore_permissions=True)
+	frappe.db.commit()
+
+	frappe.response.type = "redirect"
+	frappe.response.location = "/dashboard/partners/certificates"
+
+
+@frappe.whitelist()
+@role_guard.api("partner")
+def get_resource_url():
 	return frappe.db.get_value("Press Settings", "Press Settings", "drive_resource_link")
 
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def get_partner_name(partner_email: str) -> str | None:
+def get_partner_name(partner_email):
 	team = get_current_team(get_doc=True)
 	if team.partner_email != partner_email:
 		return None
@@ -166,15 +164,13 @@ def get_partner_name(partner_email: str) -> str | None:
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def transfer_credits(amount: float, customer: str) -> float | None:
+def transfer_credits(amount, customer):
 	# partner discount map
 	DISCOUNT_MAP = {"Entry": 0.10, "Emerging": 0.10, "Bronze": 0.15, "Silver": 0.20, "Gold": 0.25}
 
 	partner = get_current_team(get_doc=True)
 	if not partner.erpnext_partner and partner.partner_status != "Active":
-		frappe.throw(
-			"Only an active partner team can transfer credits. Please ensure your team is enrolled in the partner program before trying again."
-		)
+		frappe.throw("Only Partner team can transfer credits.")
 
 	amt = frappe.utils.flt(amount)
 	partner_doc = frappe.get_doc("Team", partner)
@@ -206,15 +202,13 @@ def transfer_credits(amount: float, customer: str) -> float | None:
 		frappe.db.commit()
 		return amt
 	except Exception:
-		frappe.throw(
-			"Something went wrong while transferring credits, so no credits were transferred. Please try again, and contact support if the problem persists."
-		)
+		frappe.throw("Error in transferring credits")
 		frappe.db.rollback()
 
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def get_partner_contribution_list(partner_email: str) -> list[dict] | None:
+def get_partner_contribution_list(partner_email):
 	team = get_current_team(get_doc=True)
 	if team.partner_email != partner_email:
 		return None
@@ -247,7 +241,7 @@ def get_partner_contribution_list(partner_email: str) -> list[dict] | None:
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def get_partner_mrr(partner_email: str, prev_month: bool = False) -> list[dict] | None:
+def get_partner_mrr(partner_email):
 	team = get_current_team(get_doc=True)
 	if team.partner_email != partner_email:
 		return None
@@ -268,34 +262,25 @@ def get_partner_mrr(partner_email: str, prev_month: bool = False) -> list[dict] 
 
 	case_stmt.else_(Invoice.total_before_discount)
 
-	condition = Invoice.status == "Paid"
-	if prev_month:
-		todays_date = frappe.utils.getdate()
-		first_day = get_first_day(todays_date)
-		fifteenth_day = add_days(first_day, 14)
-
-		if todays_date >= first_day and todays_date <= fifteenth_day:
-			condition = (Invoice.status).isin(["Unpaid", "Paid"])
-
 	query = (
 		frappe.qb.from_(Invoice)
-		.select(Invoice.due_date, Sum(case_stmt).as_("total_amount"))
-		.where((Invoice.partner_email == partner_email) & (Invoice.type == "Subscription") & (condition))
+		.select(Invoice.due_date, case_stmt.as_("total_amount"))
+		.where(
+			(Invoice.partner_email == partner_email)
+			& (Invoice.type == "Subscription")
+			& (Invoice.status == "Paid")
+		)
 		.groupby(Invoice.due_date)
 		.orderby(Invoice.due_date, order=frappe.qb.desc)
 		.limit(12)
 	)
-	if prev_month:
-		last_month_end = get_last_day(add_months(today(), -1))
-		query = query.where(Invoice.due_date == last_month_end)
-
 	result = query.run(as_dict=True)
 	return [d for d in result]
 
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def get_dashboard_stats() -> list[dict] | None:
+def get_dashboard_stats():
 	team = get_current_team(get_doc=True)
 	Site = frappe.qb.DocType("Site")
 	Team = frappe.qb.DocType("Team")
@@ -313,7 +298,7 @@ def get_dashboard_stats() -> list[dict] | None:
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def get_lead_stats() -> dict | None:
+def get_lead_stats():
 	team = get_current_team(get_doc=True)
 	Lead = frappe.qb.DocType("Partner Lead")
 	query = (
@@ -330,15 +315,15 @@ def get_lead_stats() -> dict | None:
 	return data[0] if data else {}
 
 
-def get_user_by_name(email: str) -> str:
+def get_user_by_name(email):
 	return frappe.get_cached_value("User", email, "full_name")
 
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def get_lead_activities(name: str) -> list[dict]:  # noqa: C901
+def get_lead_activities(name):  # noqa: C901
 	if not is_lead_team(name):
-		return []
+		return None
 
 	doc = frappe.db.get_values("Partner Lead", name, ["creation", "owner"])[0]
 	get_docinfo("", "Partner Lead", name)
@@ -409,13 +394,13 @@ def get_lead_activities(name: str) -> list[dict]:  # noqa: C901
 		}
 		activities.append(activity)
 
-	activities.sort(key=lambda x: x.get("creation") or frappe.utils.now(), reverse=False)
+	activities.sort(key=lambda x: x.get("creation"), reverse=False)
 	activities = handle_multiple_versions(activities)
 
 	return activities  # noqa: RET504
 
 
-def handle_multiple_versions(versions: list[dict]) -> list[dict]:  # noqa: C901
+def handle_multiple_versions(versions):  # noqa: C901
 	activities = []
 	grouped_versions = []
 	old_version = None
@@ -454,7 +439,7 @@ def parse_grouped_versions(versions):
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def get_certification_requests() -> list[dict] | None:
+def get_certification_requests():
 	from frappe.frappeclient import FrappeClient
 
 	team = get_current_team()
@@ -485,7 +470,7 @@ def get_certification_requests() -> list[dict] | None:
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def get_partner_invoices(due_date: str | None = None, status: str | None = None) -> list[dict] | None:
+def get_partner_invoices(due_date=None, status=None):
 	partner_email = get_current_team(get_doc=True).partner_email
 
 	filters = {
@@ -509,11 +494,9 @@ def get_partner_invoices(due_date: str | None = None, status: str | None = None)
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def get_invoice_items(invoice: str) -> list[dict] | None:
-	team = get_current_team(get_doc=True)
-	if team.name != frappe.db.get_value(
-		"Invoice", invoice, "team"
-	) and team.partner_email != frappe.db.get_value("Invoice", invoice, "partner_email"):
+def get_invoice_items(invoice):
+	team = get_current_team()
+	if team != frappe.db.get_value("Invoice", invoice, "team"):
 		return None
 	data = frappe.get_all(
 		"Invoice Item",
@@ -531,7 +514,7 @@ def get_invoice_items(invoice: str) -> list[dict] | None:
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def get_current_month_partner_contribution(partner_email: str) -> float | None:
+def get_current_month_partner_contribution(partner_email):
 	team = get_current_team(get_doc=True)
 	if team.partner_email != partner_email:
 		return None
@@ -567,7 +550,7 @@ def get_current_month_partner_contribution(partner_email: str) -> float | None:
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def get_prev_month_partner_contribution(partner_email: str) -> float | None:
+def get_prev_month_partner_contribution(partner_email):
 	team = get_current_team(get_doc=True)
 	if team.partner_email != partner_email:
 		return None
@@ -611,7 +594,7 @@ def get_prev_month_partner_contribution(partner_email: str) -> float | None:
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def calculate_partner_tier(contribution: float, currency: str) -> dict | None:
+def calculate_partner_tier(contribution, currency):
 	partner_tier = frappe.qb.DocType("Partner Tier")
 	query = frappe.qb.from_(partner_tier).select(partner_tier.name)
 	if currency == "INR":
@@ -624,15 +607,13 @@ def calculate_partner_tier(contribution: float, currency: str) -> dict | None:
 		)
 
 	tier = query.run(as_dict=True)
-	return tier[0] if tier else None
+	return tier[0]
 
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def add_partner(referral_code: str) -> str | None:
+def add_partner(referral_code: str):
 	team = get_current_team(get_doc=True)
-	year_ago = frappe.utils.add_to_date(years=-1)
-	is_old_team = bool(team.creation > year_ago)
 	partner = frappe.get_doc("Team", {"partner_referral_code": referral_code}).name
 	if frappe.db.exists(
 		"Partner Approval Request",
@@ -646,7 +627,6 @@ def add_partner(referral_code: str) -> str | None:
 			"partner": partner,
 			"requested_by": team.name,
 			"status": "Pending",
-			"approved_by_frappe": 1 if is_old_team else 0,
 			"send_mail": True,
 		}
 	)
@@ -656,7 +636,7 @@ def add_partner(referral_code: str) -> str | None:
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def validate_partner_code(code: str) -> tuple[bool, str | None]:
+def validate_partner_code(code):
 	partner = frappe.db.get_value(
 		"Team",
 		{"enabled": 1, "erpnext_partner": 1, "partner_referral_code": code},
@@ -669,7 +649,7 @@ def validate_partner_code(code: str) -> tuple[bool, str | None]:
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def get_partner_customers() -> list[dict] | None:
+def get_partner_customers():
 	team = get_current_team(get_doc=True)
 	customers = frappe.get_all(
 		"Team",
@@ -681,15 +661,9 @@ def get_partner_customers() -> list[dict] | None:
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def get_partner_leads(
-	lead_name: str | None = None,
-	status: str | None = None,
-	source: str | None = None,
-	is_starter_pack: bool | None = None,
-	lead_owner: str | None = None,
-) -> list[dict] | None:
+def get_partner_leads(lead_name=None, status=None, source=None, is_starter_pack=None, lead_owner=None):
 	team = get_current_team()
-	filters: dict = {"partner_team": team}
+	filters = {"partner_team": team}
 	if lead_name:
 		filters["lead_name"] = ("like", f"%{lead_name}%")
 	if status and status != "All":
@@ -710,7 +684,7 @@ def get_partner_leads(
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def get_lead_owners() -> list[dict] | None:
+def get_lead_owners():
 	PartnerLead = frappe.qb.DocType("Partner Lead")
 	User = frappe.qb.DocType("User")
 	query = (
@@ -727,7 +701,7 @@ def get_lead_owners() -> list[dict] | None:
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def create_audit_request(audit_date: str, audit_type: str = "Online") -> None:
+def create_audit_request(audit_date, audit_type="Online"):
 	team = get_current_team(get_doc=True)
 	if not team.erpnext_partner and team.partner_status != "Active":
 		frappe.throw(
@@ -754,12 +728,10 @@ def create_audit_request(audit_date: str, audit_type: str = "Online") -> None:
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def change_partner(lead_name: str, partner: str) -> None:
+def change_partner(lead_name, partner):
 	doc = frappe.get_doc("Partner Lead", lead_name)
 	if not is_lead_team(lead_name):
-		frappe.throw(
-			"You don't have permission to change the partner for this lead. Only the team that owns the lead can do this."
-		)
+		frappe.throw("You are not allowed to change the partner for this lead")
 
 	doc.partner_team = partner
 	doc.status = "Open"
@@ -768,7 +740,7 @@ def change_partner(lead_name: str, partner: str) -> None:
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def remove_partner() -> None:
+def remove_partner():
 	team = get_current_team(get_doc=True)
 	if team.payment_mode == "Paid By Partner":
 		frappe.throw(
@@ -787,19 +759,15 @@ def remove_partner() -> None:
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def apply_for_certificate(member_name: str, certificate_type: str) -> None:
+def apply_for_certificate(member_name, certificate_type):
 	team = get_current_team(get_doc=True)
 	if not team.erpnext_partner and team.partner_status != "Active":
-		frappe.throw(
-			"Only an active partner team can apply for certificates. Please ensure your partner status is active before applying."
-		)
+		frappe.throw("Only Active Partner team can apply for certificates.")
 
 	if frappe.db.exists(
 		"Partner Certificate Request", {"partner_member_email": member_name, "course": certificate_type}
 	):
-		frappe.throw(
-			"A certificate request already exists for this team member and course. Please wait for it to be processed before submitting another."
-		)
+		frappe.throw("A certificate request already exists for this team member and course.")
 
 	doc = frappe.new_doc("Partner Certificate Request")
 	doc.update(
@@ -814,19 +782,11 @@ def apply_for_certificate(member_name: str, certificate_type: str) -> None:
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def get_partner_teams(
-	company: str | None = None,
-	email: str | None = None,
-	country: str | None = None,
-	tier: str | None = None,
-	active_only: bool = False,
-) -> list[dict] | None:
+def get_partner_teams(company=None, email=None, country=None, tier=None, active_only=False):
 	if not is_system_user(frappe.session.user):
-		frappe.throw(
-			"Only Frappe Cloud system users can access partner teams. Please contact the partnership team if you need access."
-		)
+		frappe.throw("Only system users can access partner teams.")
 
-	filters: dict[str, Any] = {"enabled": 1, "erpnext_partner": 1}
+	filters = {"enabled": 1, "erpnext_partner": 1}
 	if company:
 		filters["company_name"] = ("like", f"%{company}%")
 	if email:
@@ -848,7 +808,7 @@ def get_partner_teams(
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def get_local_payment_setup() -> frappe._dict | None:
+def get_local_payment_setup():
 	team = get_current_team()
 	data = frappe._dict()
 	data.mpesa_setup = frappe.db.get_value("Mpesa Setup", {"team": team}, "mpesa_setup_id") or None
@@ -858,7 +818,7 @@ def get_local_payment_setup() -> frappe._dict | None:
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def get_lead_details(lead_id: str) -> dict | None:
+def get_lead_details(lead_id):
 	if not is_lead_team(lead_id):
 		return None
 	return frappe.get_doc("Partner Lead", lead_id).as_dict()
@@ -866,25 +826,23 @@ def get_lead_details(lead_id: str) -> dict | None:
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def update_lead_details(lead_name: str, lead_details: dict[str, Any]) -> None:
-	details = frappe._dict(lead_details)
+def update_lead_details(lead_name, lead_details):
+	lead_details = frappe._dict(lead_details)
 	doc = frappe.get_doc("Partner Lead", lead_name)
 	if not is_lead_team(lead_name):
-		frappe.throw(
-			"You don't have permission to update this lead. Only the team that owns the lead can make changes."
-		)
+		frappe.throw("You are not allowed to update this lead")
 	doc.update(
 		{
-			"organization_name": details.organization_name,
-			"full_name": details.full_name,
-			"domain": details.domain,
-			"email": details.email,
-			"contact_no": details.contact_no,
-			"state": details.state,
-			"country": details.country,
-			"plan_proposed": details.plan_proposed,
-			"requirement": details.requirement,
-			"probability": details.probability,
+			"organization_name": lead_details.organization_name,
+			"full_name": lead_details.full_name,
+			"domain": lead_details.domain,
+			"email": lead_details.email,
+			"contact_no": lead_details.contact_no,
+			"state": lead_details.state,
+			"country": lead_details.country,
+			"plan_proposed": lead_details.plan_proposed,
+			"requirement": lead_details.requirement,
+			"probability": lead_details.probability,
 		}
 	)
 	doc.save(ignore_permissions=True)
@@ -893,30 +851,27 @@ def update_lead_details(lead_name: str, lead_details: dict[str, Any]) -> None:
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def update_lead_status(lead_name: str, status: str, **kwargs: str) -> None:  # noqa: C901
+def update_lead_status(lead_name, status, **kwargs):  # noqa: C901
 	if not is_lead_team(lead_name):
-		frappe.throw(
-			"You don't have permission to update this lead. Only the team that owns the lead can make changes."
-		)
+		frappe.throw("You are not allowed to update this lead")
 
 	doc = frappe.get_doc("Partner Lead", lead_name)
-	status_dict: dict[str, Any] = {"status": status}
+	status_dict = {"status": status}
 
 	if status in ["Ready to Close", "Proposal/Quotation"]:
 		if kwargs.get("proposed_plan") and kwargs.get("expected_close_date"):
 			status_dict.update(
 				{
-					"plan_proposed": kwargs.get("proposed_plan") or "",
-					"estimated_closure_date": kwargs.get("expected_close_date") or "",
+					"plan_proposed": kwargs.get("proposed_plan"),
+					"estimated_closure_date": kwargs.get("expected_close_date"),
 				}
 			)
 	elif status == "Won":
-		site_url = kwargs.get("site_url") or ""
-		site = site_url.removeprefix("https://").removeprefix("http://").split("/")[0]
-		server = kwargs.get("server_name") or ""
-		team = kwargs.get("team_name") or ""
+		site = kwargs.get("site_url").removeprefix("https://").removeprefix("http://").split("/")[0]
+		server = kwargs.get("server_name")
+		team = kwargs.get("team_name")
 
-		amount = 0.0
+		amount = 0
 
 		if server:
 			Server = frappe.qb.DocType("Server")
@@ -927,18 +882,14 @@ def update_lead_status(lead_name: str, status: str, **kwargs: str) -> None:  # n
 			)
 			result = query.run(as_dict=True)
 			if not result:
-				frappe.throw(
-					"We couldn't find an active server with that name on Frappe Cloud. Please check the server name and try again."
-				)
+				frappe.throw("Server not found in Frappe Cloud")
 
 			amount = calculate_total_amount(result[0].name)
 
 		elif team:
 			team_id = frappe.db.exists("Team", {"user": team, "enabled": 1})
 			if not team_id:
-				frappe.throw(
-					"We couldn't find an active team with that email on Frappe Cloud. Please check the team's email address and try again."
-				)
+				frappe.throw("Team not found in Frappe Cloud")
 			else:
 				amount = calculate_total_team_amount(team_id)
 
@@ -951,9 +902,7 @@ def update_lead_status(lead_name: str, status: str, **kwargs: str) -> None:  # n
 			)
 			result = query.run(as_dict=True)
 			if not result:
-				frappe.throw(
-					"We couldn't find an active site with that name on Frappe Cloud. Please check the site URL and try again."
-				)
+				frappe.throw("Site not found in Frappe Cloud")
 
 			SitePlan = frappe.qb.DocType("Site Plan")
 			paid_plans = (
@@ -980,8 +929,8 @@ def update_lead_status(lead_name: str, status: str, **kwargs: str) -> None:  # n
 	elif status == "Lost":
 		status_dict.update(
 			{
-				"lost_reason": kwargs.get("lost_reason") or "",
-				"lost_reason_specify": kwargs.get("other_reason") or "",
+				"lost_reason": kwargs.get("lost_reason"),
+				"lost_reason_specify": kwargs.get("other_reason"),
 			}
 		)
 
@@ -990,7 +939,7 @@ def update_lead_status(lead_name: str, status: str, **kwargs: str) -> None:  # n
 	doc.reload()
 
 
-def calculate_total_amount(server_name: str) -> float:
+def calculate_total_amount(server_name):
 	if not server_name:
 		return 0
 
@@ -1010,7 +959,7 @@ def calculate_total_amount(server_name: str) -> float:
 	return result[0].total_amount if result else 0
 
 
-def calculate_total_team_amount(team_name: str) -> float:
+def calculate_total_team_amount(team_name):
 	subscriptions = frappe.get_all("Subscription", {"team": team_name, "enabled": 1}, ["plan_type", "plan"])
 
 	total_amount = 0
@@ -1022,7 +971,7 @@ def calculate_total_team_amount(team_name: str) -> float:
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def fetch_followup_details(id: str, lead: str) -> list[dict] | None:
+def fetch_followup_details(id, lead):
 	if not is_lead_team(lead):
 		return None
 
@@ -1044,22 +993,12 @@ def fetch_followup_details(id: str, lead: str) -> list[dict] | None:
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def check_certificate_exists(email: str, certificate_type: str) -> int:
-	from press.partner.doctype.certificate_link_request.certificate_link_request import (
-		CertificateLinkRequest,
-	)
-
-	return frappe.db.count(
-		"Partner Certificate",
-		{
-			"partner_member_email": email,
-			"course": ("in", CertificateLinkRequest.get_courses(certificate_type)),
-		},
-	)
+def check_certificate_exists(email, type):
+	return frappe.db.count("Partner Certificate", {"partner_member_email": email, "course": type})
 
 
 @frappe.whitelist()
-def get_fc_plans() -> list[str]:
+def get_fc_plans():
 	site_plans = frappe.get_all(
 		"Site Plan", {"enabled": 1, "document_type": "Site", "price_inr": (">", 0)}, pluck="name"
 	)
@@ -1068,34 +1007,32 @@ def get_fc_plans() -> list[str]:
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def update_followup_details(id: str, lead: str, followup_details: dict[str, Any]) -> None:
+def update_followup_details(id, lead, followup_details):
 	if not is_lead_team(lead):
-		frappe.throw(
-			"You don't have permission to update this follow-up. Only the team that owns the lead can make changes."
-		)
+		frappe.throw("You are not allowed to update this followup")
 
-	details = frappe._dict(followup_details)
+	followup_details = frappe._dict(followup_details)
 	doc = frappe.get_doc("Partner Lead", lead)
 	if doc.followup and [row.name for row in doc.followup if row.name == id]:
 		for row in doc.followup:
 			if row.name == id:
-				row.date = frappe.utils.getdate(details.followup_date)
-				row.communication_type = details.communication_type
-				row.followup_by = details.followup_by
-				row.spoke_to = details.spoke_to
-				row.designation = details.designation
-				row.discussion = details.discussion
+				row.date = frappe.utils.getdate(followup_details.followup_date)
+				row.communication_type = followup_details.communication_type
+				row.followup_by = followup_details.followup_by
+				row.spoke_to = followup_details.spoke_to
+				row.designation = followup_details.designation
+				row.discussion = followup_details.discussion
 
 	else:
 		doc.append(
 			"followup",
 			{
-				"date": frappe.utils.getdate(details.followup_date),
-				"communication_type": details.communication_type,
-				"followup_by": details.followup_by,
-				"spoke_to": details.spoke_to,
-				"designation": details.designation,
-				"discussion": details.discussion,
+				"date": frappe.utils.getdate(followup_details.followup_date),
+				"communication_type": followup_details.communication_type,
+				"followup_by": followup_details.followup_by,
+				"spoke_to": followup_details.spoke_to,
+				"designation": followup_details.designation,
+				"discussion": followup_details.discussion,
 			},
 		)
 
@@ -1105,29 +1042,27 @@ def update_followup_details(id: str, lead: str, followup_details: dict[str, Any]
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def add_new_lead(lead_details: dict[str, Any]) -> None:
-	details = frappe._dict(lead_details)
+def add_new_lead(lead_details):
+	lead_details = frappe._dict(lead_details)
 	team = get_current_team(get_doc=True)
 	if not team.erpnext_partner and team.partner_status != "Active":
-		frappe.throw(
-			"Only an active partner team can add new leads. Please ensure your partner status is active before adding a lead."
-		)
+		frappe.throw("Only Active Partner team can add new leads.")
 
 	doc = frappe.new_doc("Partner Lead")
 	doc.update(
 		{
-			"organization_name": details.organization_name,
-			"full_name": details.full_name,
-			"domain": details.domain,
-			"email": details.email,
-			"lead_name": details.lead_name,
-			"contact_no": details.contact_no,
-			"state": details.state,
-			"country": details.country,
-			"requirement": details.requirement,
+			"organization_name": lead_details.organization_name,
+			"full_name": lead_details.full_name,
+			"domain": lead_details.domain,
+			"email": lead_details.email,
+			"lead_name": lead_details.lead_name,
+			"contact_no": lead_details.contact_no,
+			"state": lead_details.state,
+			"country": lead_details.country,
+			"requirement": lead_details.requirement,
 			"partner_team": get_current_team(),
-			"lead_source": details.lead_source or "Partner Owned",
-			"lead_type": details.lead_type,
+			"lead_source": lead_details.lead_source or "Partner Owned",
+			"lead_type": lead_details.lead_type,
 			"status": "Open",
 		}
 	)
@@ -1137,7 +1072,7 @@ def add_new_lead(lead_details: dict[str, Any]) -> None:
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def can_apply_for_certificate() -> dict | None:
+def can_apply_for_certificate():
 	from press.utils.billing import get_frappe_io_connection
 
 	team = get_current_team(get_doc=True)
@@ -1149,13 +1084,5 @@ def can_apply_for_certificate() -> dict | None:
 
 @frappe.whitelist()
 @role_guard.api("partner")
-def delete_followup(id: str, lead: str) -> None:
-	if not is_lead_team(lead):
-		frappe.throw(
-			"You don't have permission to delete this follow-up. Only the team that owns the lead can make changes."
-		)
-
-	if not frappe.db.exists("Lead Followup", {"name": id, "parent": lead, "parenttype": "Partner Lead"}):
-		frappe.throw("This follow-up does not belong to the given lead.")
-
-	frappe.delete_doc("Lead Followup", id, ignore_permissions=True)
+def delete_followup(id):
+	frappe.delete_doc("Lead Followup", id)

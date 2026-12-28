@@ -126,10 +126,9 @@ def get_setup_intent(team):
 
 	intent = frappe.cache().hget("setup_intent", team)
 	if not intent:
-		data = frappe.db.get_value("Team", team, ["stripe_customer_id", "currency", "is_trusted_team"])
+		data = frappe.db.get_value("Team", team, ["stripe_customer_id", "currency"])
 		customer_id = data[0]
 		currency = data[1]
-		is_trusted_team = data[2]
 		stripe = get_stripe()
 		hash = random_string(10)
 		intent = stripe.SetupIntent.create(
@@ -137,7 +136,7 @@ def get_setup_intent(team):
 			payment_method_types=["card"],
 			payment_method_options={
 				"card": {
-					"request_three_d_secure": "any" if is_trusted_team else "automatic",
+					"request_three_d_secure": "automatic",
 					"mandate_options": {
 						"reference": f"Mandate-team:{team}-{hash}",
 						"amount_type": "maximum",
@@ -167,9 +166,7 @@ def get_stripe():
 		)
 
 		if not secret_key:
-			frappe.throw(
-				"Stripe is not configured. Please set up Stripe in Press Settings before using this feature."
-			)
+			frappe.throw("Setup stripe via Press Settings before using press.api.billing.get_stripe")
 
 		stripe.api_key = secret_key
 		# Set the maximum number of retries for network requests
@@ -213,7 +210,7 @@ def get_razorpay_client():
 
 		if not (key_id and key_secret):
 			frappe.throw(
-				"Razorpay is not configured. Please set up Razorpay in Press Settings before using this feature."
+				"Setup razorpay via Press Settings before using press.api.billing.get_razorpay_client"
 			)
 
 		frappe.local.press_razorpay_client_object = razorpay.Client(auth=(key_id, key_secret))
@@ -262,9 +259,7 @@ def get_partner_external_connection(mpesa_setup):
 		fields=["name", "url", "api_key", "api_secret"],
 	)
 	if not payment_gateway:
-		frappe.throw(
-			"M-Pesa is not configured. Please set up M-Pesa in the Payment Gateway settings before using this feature."
-		)
+		frappe.throw("Mpesa Setup not set up in Payment Gateway")
 	# Fetch API key and secret
 	pg = frappe.get_doc("Payment Gateway", payment_gateway[0].name)
 	api_key = pg.api_key

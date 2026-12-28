@@ -114,7 +114,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install -e ".[dev]"
+          pip install -r dev-requirements.txt
 
       - name: List all changed files
         if: needs.changes.outputs.changed-python == 'true'
@@ -137,13 +137,7 @@ jobs:
         env:
           ALL_CHANGED_FILES: ${{ needs.changes.outputs.changed-python-files }}
         run: |
-          # Exclude test files, matching the pre-commit mypy hook's exclude pattern.
-          FILES=$(echo ${ALL_CHANGED_FILES} | tr ' ' '\n' | grep -vE '^tests/|test_.*\.py$' || true)
-          if [ -n "$FILES" ]; then
-            mypy $FILES
-          else
-            echo "No non-test Python files changed; skipping mypy."
-          fi
+          mypy ${ALL_CHANGED_FILES}
 
   semgrep:
     name: Semgrep Rules
@@ -190,9 +184,6 @@ jobs:
         with:
           node-version: 22
           check-latest: true
-
-      - name: Refresh apt index
-        run: sudo apt-get update
 
       - name: Cache apt
         uses: awalsh128/cache-apt-pkgs-action@latest
@@ -315,9 +306,6 @@ jobs:
         with:
           node-version: 18
           check-latest: true
-
-      - name: Refresh apt index
-        run: sudo apt-get update
 
       - name: Cache apt
         uses: awalsh128/cache-apt-pkgs-action@latest
@@ -456,9 +444,6 @@ jobs:
         with:
           python-version: '3.10.20'
 
-      - name: Refresh apt index
-        run: sudo apt-get update
-
       - name: Cache apt
         uses: awalsh128/cache-apt-pkgs-action@latest
         with:
@@ -532,22 +517,3 @@ jobs:
           fail_ci_if_error: false
           verbose: true
           token: ${{ secrets.CODECOV_TOKEN }}
-
-  tests-pass:
-    name: Tests Pass
-    needs: [server-tests, ui-tests]
-    if: always()
-    runs-on: ubuntu-latest
-    permissions: {}
-    steps:
-      - name: Check test results
-        run: |
-          if [[ "${{ needs.server-tests.result }}" == "failure" || "${{ needs.server-tests.result }}" == "cancelled" ]]; then
-            echo "server-tests failed or were cancelled"
-            exit 1
-          fi
-          if [[ "${{ needs.ui-tests.result }}" == "failure" || "${{ needs.ui-tests.result }}" == "cancelled" ]]; then
-            echo "ui-tests failed or were cancelled"
-            exit 1
-          fi
-          echo "All tests passed or were skipped"

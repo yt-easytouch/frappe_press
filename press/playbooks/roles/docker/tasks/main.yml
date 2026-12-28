@@ -51,7 +51,7 @@
 
 - name: Setup Docker Metrics
   template:
-    src: daemon.json.j2
+    src: daemon.json
     dest: /etc/docker/daemon.json
 
 - name: Create Docker SystemD drop-in directory

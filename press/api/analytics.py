@@ -7,16 +7,15 @@ import math
 from contextlib import suppress
 from datetime import datetime, timedelta
 from enum import Enum
-from typing import TYPE_CHECKING, Any, ClassVar, Final, TypedDict, cast
+from typing import TYPE_CHECKING, ClassVar, Final, TypedDict
 
 import frappe
 import frappe.utils
 import requests
+import sqlparse
 from elasticsearch import Elasticsearch
 from elasticsearch_dsl import A, Search
 from frappe import auth
-from frappe.query_builder import CustomFunction
-from frappe.query_builder.functions import Count, DateFormat
 from frappe.utils import (
 	convert_utc_to_timezone,
 	flt,
@@ -37,7 +36,6 @@ from press.press.report.mariadb_slow_queries.mariadb_slow_queries import (
 	execute,
 	normalize_query,
 )
-from press.utils.sql import format_sql
 
 if TYPE_CHECKING:
 	from collections.abc import Callable
@@ -46,14 +44,13 @@ if TYPE_CHECKING:
 	from elasticsearch_dsl.response.aggs import FieldBucket, FieldBucketData
 
 	from press.press.doctype.press_settings.press_settings import PressSettings
-	from press.press.doctype.site.site import Site
 
 	class Dataset(TypedDict):
 		"""Single element of list of Datasets returned for stacked histogram chart"""
 
 		path: str
-		values: list[float | int | None]  # List of values for each timestamp [43.0, 0, 0...]
-		stack: str
+		values: list[float | int]  # List of values for each timestamp [43.0, 0, 0...]
+		stack: Final[str]
 
 	class HistBucket(FieldBucket):
 		key_as_string: str
@@ -72,37 +69,6 @@ if TYPE_CHECKING:
 	class MetricType(TypedDict):
 		date: str
 		value: float
-
-
-class PrometheusMetric(TypedDict):
-	name: str
-
-
-class PrometheusResult(TypedDict):
-	metric: PrometheusMetric
-	values: list[tuple[float, str]]
-
-
-class PrometheusData(TypedDict):
-	result: list[PrometheusResult]
-
-
-class PrometheusResponse(TypedDict):
-	data: PrometheusData
-
-
-class UsagePoint(TypedDict):
-	date: datetime
-	count: float
-	duration: float
-	max: float
-
-
-class RequestLogData(TypedDict, total=False):
-	timestamp: str | datetime | None
-	request: dict[str, Any]
-	state: str
-	query: str
 
 
 class ResourceType(Enum):
@@ -128,12 +94,6 @@ TIMESPAN_TIMEGRAIN_MAP: Final[dict[str, tuple[int, int]]] = {
 MAX_NO_OF_PATHS: Final[int] = 10
 MAX_QUERIES: Final[int] = 25
 MAX_MAX_NO_OF_PATHS: Final[int] = 50
-
-# Elasticsearch groups slow queries by their raw text, and literals split one query
-# into many. Oversample, so that the top-N after normalization is not a set of duplicates.
-NORMALIZED_OVERSAMPLE: Final[int] = 10
-
-Week = CustomFunction("WEEK", ["date"])
 
 NICE_STEPS = [
 	1,
@@ -175,47 +135,6 @@ def auto_timespan_timegrain(start: datetime, end: datetime, target_points: int =
 	interval = next((step for step in NICE_STEPS if step >= raw_interval), raw_interval)
 
 	return (total_seconds, interval)
-
-
-# All metrics relevant to the server charts (node_exporter, mariadb_exporter, ...)
-# are scraped every 60s, see press/playbooks/roles/prometheus/templates/prometheus.yml
-PROMETHEUS_SCRAPE_INTERVAL: Final[int] = 60
-
-
-def prometheus_timegrain(start: datetime, end: datetime, max_points: int = 500) -> int:
-	"""Step for a Prometheus range query, computed the way Grafana does.
-
-	Grafana sizes the step by the panel width in pixels (one point per pixel)
-	and never goes below the scrape interval. With only 60 points a 15 day
-	range gets an 8 hour step, and the rate() window that follows the step
-	averages every spike away. 500 points is about the width of a chart card.
-	"""
-	_, timegrain = auto_timespan_timegrain(start, end, max_points)
-	return max(timegrain, PROMETHEUS_SCRAPE_INTERVAL)
-
-
-def get_rate_interval(timegrain: int, scrape_interval: int = PROMETHEUS_SCRAPE_INTERVAL) -> int:
-	"""Lookback window to use inside rate()/increase() for range queries.
-
-	Prometheus' rate()/increase() need at least two samples within their window
-	to return a value. When the window is smaller than ~2x the scrape interval it
-	intermittently sees a single sample (depending on how the step grid aligns
-	with the scrape grid), so Prometheus returns no value for those steps. The
-	charts render the resulting gaps as spikes down to zero.
-
-	The step (timegrain) controls the chart resolution; this controls the rate()
-	window. Keeping them separate and ensuring the window always spans several
-	scrapes removes the gaps. This mirrors Grafana's ``$__rate_interval``.
-	"""
-	if timegrain <= 0:
-		return scrape_interval * 4
-	return max(timegrain + scrape_interval, scrape_interval * 4)
-
-
-def parse_iso_datetime(value: str | datetime) -> datetime:
-	if isinstance(value, datetime):
-		return value
-	return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
 class StackedGroupByChart:
@@ -277,15 +196,13 @@ class StackedGroupByChart:
 
 	def setup_search_aggs(self):
 		if not self.group_by_field:
-			frappe.throw(
-				"No group-by field was set for this aggregation. Please choose a field to group by before running the query."
-			)
+			frappe.throw("Group by field not set")
 		if AggType(self.agg_type) is AggType.COUNT:
 			self.search.aggs.bucket(
 				"method_path",
 				"terms",
 				field=self.group_by_field,
-				size=self.terms_size,
+				size=self.max_no_of_paths,
 				order={"path_count": "desc"},
 			).bucket("histogram_of_method", self.histogram_of_method())
 			self.search.aggs["method_path"].bucket("path_count", self.count_of_values())
@@ -295,7 +212,7 @@ class StackedGroupByChart:
 				"method_path",
 				"terms",
 				field=self.group_by_field,
-				size=self.terms_size,
+				size=self.max_no_of_paths,
 				order={"outside_sum": "desc"},
 			).bucket("histogram_of_method", self.histogram_of_method()).bucket(
 				"sum_of_duration", self.sum_of_duration()
@@ -307,16 +224,12 @@ class StackedGroupByChart:
 				"method_path",
 				"terms",
 				field=self.group_by_field,
-				size=self.terms_size,
+				size=self.max_no_of_paths,
 				order={"outside_avg": "desc"},
 			).bucket("histogram_of_method", self.histogram_of_method()).bucket(
 				"avg_of_duration", self.avg_of_duration()
 			)
 			self.search.aggs["method_path"].bucket("outside_avg", self.avg_of_duration())
-
-	@property
-	def terms_size(self) -> int:
-		return self.max_no_of_paths
 
 	def histogram_of_method(self):
 		return A(
@@ -364,7 +277,7 @@ class StackedGroupByChart:
 		path_bucket: PathBucket,
 		labels: list[datetime],
 	):
-		path_data: Dataset = {
+		path_data = {
 			"path": path_bucket.key,
 			"values": [None] * len(labels),
 			"stack": "path",
@@ -399,10 +312,11 @@ class StackedGroupByChart:
 		for path_bucket in aggs.method_path.buckets:
 			datasets.append(self.get_histogram_chart(path_bucket, labels))
 
-		if self.normalize_slow_logs:
-			datasets = self.get_normalized_datasets(datasets, aggs, labels)
-		elif len(datasets) >= self.terms_size:
+		if len(datasets) >= self.max_no_of_paths:
 			datasets.append(self.get_other_bucket(datasets, labels))
+
+		if self.normalize_slow_logs:
+			datasets = normalize_datasets(datasets)
 
 		labels = [convert_utc_to_timezone(label, self.timezone).replace(tzinfo=None) for label in labels]
 		return {
@@ -513,9 +427,7 @@ class NginxRequestGroupByChart(StackedGroupByChart):
 				)
 			)
 		):
-			frappe.throw(
-				"The monitor server isn't configured in Press Settings. Please set it under Press Settings before viewing analytics, or contact your administrator."
-			)
+			frappe.throw("Monitor server not set in Press Settings")
 		self.search = self.search.exclude("match_phrase", source__ip=monitor_ip)
 		if ResourceType(self.resource_type) is ResourceType.SITE:
 			server = frappe.db.get_value("Site", self.name, "server")
@@ -544,45 +456,10 @@ class SlowLogGroupByChart(StackedGroupByChart):
 		self,
 		normalize_slow_logs=False,
 		*args,
-		group_by_query=False,
 		**kwargs,
 	):
-		self.normalize_slow_logs = normalize_slow_logs
-		# A server chart groups by database (site) unless asked for the queries
-		self.group_by_query = group_by_query
 		super().__init__(*args, **kwargs)
-
-	@property
-	def terms_size(self) -> int:
-		if self.normalize_slow_logs:
-			return self.max_no_of_paths * NORMALIZED_OVERSAMPLE
-		return self.max_no_of_paths
-
-	def setup_search_aggs(self):
-		"""Aggregate all queries next to the top ones. The result gives the Other bucket."""
-		super().setup_search_aggs()
-		if not self.normalize_slow_logs:
-			return
-		histogram = self.search.aggs.bucket("histogram_of_method", self.histogram_of_method())
-		histogram.bucket("sum_of_duration", self.sum_of_duration())
-		# ponytail: averages do not subtract, so an average chart clamps Other to zero
-		histogram.bucket("avg_of_duration", self.avg_of_duration())
-
-	def get_normalized_datasets(self, datasets: list[Dataset], aggs, labels) -> list[Dataset]:
-		"""Merge the oversampled queries by normalized form, then keep the largest ones.
-
-		Other is all queries minus the ones the chart shows. The base class instead
-		runs a second search that excludes each query it shows. This search needs one
-		clause for each query, and normalization asks for ten times as many queries.
-		"""
-		merged = sorted(normalize_datasets(datasets), key=dataset_total, reverse=True)
-		top = merged[: self.max_no_of_paths]
-
-		aggs.key = "Other"
-		other = self.get_histogram_chart(aggs, labels)
-		for dataset in top:
-			other["values"] = subtract_values(other["values"], dataset["values"])
-		return [*top, other] if dataset_total(other) else top
+		self.normalize_slow_logs = normalize_slow_logs
 
 	def sum_of_duration(self):
 		return A("sum", field="event.duration")
@@ -590,14 +467,13 @@ class SlowLogGroupByChart(StackedGroupByChart):
 	def avg_of_duration(self):
 		return A("avg", field="event.duration")
 
-	@property
-	def groups_by_site(self) -> bool:
-		return ResourceType(self.resource_type) is ResourceType.SERVER and not self.group_by_query
-
 	def exclude_top_k_data(self, datasets):
-		field = self.group_by_field.replace(".", "__")
-		for path in list(map(lambda x: x["path"], datasets)):
-			self.search = self.search.exclude("match_phrase", **{field: path})
+		if ResourceType(self.resource_type) is ResourceType.SITE:
+			for path in list(map(lambda x: x["path"], datasets)):
+				self.search = self.search.exclude("match_phrase", mysql__slowlog__query=path)
+		elif ResourceType(self.resource_type) is ResourceType.SERVER:
+			for path in list(map(lambda x: x["path"], datasets)):
+				self.search = self.search.exclude("match_phrase", mysql__slowlog__current_user=path)
 
 	def setup_search_filters(self):
 		super().setup_search_filters()
@@ -609,18 +485,16 @@ class SlowLogGroupByChart(StackedGroupByChart):
 			self.database_name = frappe.db.get_value("Site", self.name, "database_name")
 			if self.database_name:
 				self.search = self.search.filter("match", mysql__slowlog__current_user=self.database_name)
+			self.group_by_field = "mysql.slowlog.query"
 		elif ResourceType(self.resource_type) is ResourceType.SERVER:
 			self.search = self.search.filter("match", agent__name=self.name)
-		self.group_by_field = "mysql.slowlog.current_user" if self.groups_by_site else "mysql.slowlog.query"
+			self.group_by_field = "mysql.slowlog.current_user"
 
 	def run(self):
-		# Without a log server __init__ returns early and sets no filters
-		if not self.log_server:
-			return {"datasets": [], "labels": []}
 		if not self.database_name and ResourceType(self.resource_type) is ResourceType.SITE:
 			return {"datasets": [], "labels": []}
 		res = super().run()
-		if not self.groups_by_site:
+		if ResourceType(self.resource_type) is not ResourceType.SERVER:
 			return res
 		for path_data in res["datasets"]:
 			site_name = frappe.db.get_value(
@@ -635,13 +509,11 @@ class SlowLogGroupByChart(StackedGroupByChart):
 		return res
 
 
-def _query_prometheus(
-	query: dict[str, str | float],
-) -> PrometheusResponse:
+def _query_prometheus(query: dict[str, str]) -> dict[str, float | str]:
 	monitor_server = frappe.db.get_single_value("Press Settings", "monitor_server")
 	url = f"https://{monitor_server}/prometheus/api/v1/query_range"
 	password = get_decrypted_password("Monitor Server", monitor_server, "grafana_password")
-	return cast("PrometheusResponse", requests.get(url, params=query, auth=("frappe", password)).json())
+	return requests.get(url, params=query, auth=("frappe", password)).json()
 
 
 def _parse_datetime_in_metrics(timestamp: float, timezone: str) -> str:
@@ -654,7 +526,7 @@ def _get_cadvisor_data(promql_query: str, timezone: str, timespan: int, timegrai
 	datasets = []
 	labels = []
 
-	query: dict[str, str | float] = {
+	query = {
 		"query": promql_query,
 		"start": start.timestamp(),
 		"end": end.timestamp(),
@@ -674,7 +546,7 @@ def _get_cadvisor_data(promql_query: str, timezone: str, timespan: int, timegrai
 			}
 		)
 
-	for metric in result[0]["values"]:
+	for metric in res["values"]:
 		labels.append(_parse_datetime_in_metrics(metric[0], timezone))
 
 	return datasets, labels
@@ -688,16 +560,12 @@ def get_metrics(
 	duration: str = "24h",
 ):
 	if not name:
-		frappe.throw(
-			"We couldn't find a bench group to load metrics for. Please open this page from a valid bench group."
-		)
+		frappe.throw("No release group found!")
 
 	benches = frappe.get_all("Bench", {"status": "Active", "group": name}, pluck="name")
 
 	if not benches:
-		frappe.throw(
-			"This bench group has no active benches, so there are no metrics to show yet. Metrics appear once a bench is deployed and running."
-		)
+		frappe.throw("No active benches found!")
 
 	benches = "|".join(benches)
 	timespan, timegrain = TIMESPAN_TIMEGRAIN_MAP[duration]
@@ -707,9 +575,7 @@ def get_metrics(
 		datasets, labels = _get_cadvisor_data(promql_query, timezone, timespan, timegrain)
 		return {response_key: {"datasets": datasets, "labels": labels}}
 	except (ValueError, TypeError):
-		frappe.throw(
-			"We couldn't fetch metrics right now. Please refresh the page in a few moments, and contact support if the problem persists."
-		)
+		frappe.throw("Unable to fetch metrics")
 
 
 @frappe.whitelist()
@@ -801,13 +667,13 @@ def get_cpu_usage(name: str, timezone: str, duration: str = "24h"):
 @frappe.whitelist()
 @protected("Site")
 @redis_cache(ttl=15 * 60)
-def get(name: str, timezone: str, start: str, end: str):
-	start_dt = parse_iso_datetime(start)
-	end_dt = parse_iso_datetime(end)
-	_, timegrain = auto_timespan_timegrain(start_dt, end_dt)
+def get(name, timezone, start, end):
+	start = datetime.fromisoformat(start.replace("Z", "+00:00"))
+	end = datetime.fromisoformat(end.replace("Z", "+00:00"))
+	_, timegrain = auto_timespan_timegrain(start, end)
 
-	request_data = get_usage(name, "request", timezone, start_dt, end_dt, timegrain)
-	uptime_data = get_uptime(name, timezone, start_dt, end_dt, timegrain)
+	request_data = get_usage(name, "request", timezone, start, end, timegrain)
+	uptime_data = get_uptime(name, timezone, start, end, timegrain)
 
 	plan = frappe.get_cached_doc("Site", name).plan
 	plan_limit = get_plan_config(plan).get("rate_limit", {}).get("limit") if plan else 0
@@ -818,20 +684,11 @@ def get(name: str, timezone: str, start: str, end: str):
 		"request_cpu_time": [{"value": r.duration, "date": r.date} for r in request_data],
 		"uptime": uptime_data,
 		"plan_limit": plan_limit,
-		"timegrain": timegrain,
 	}
 
 
 def add_commonly_slow_path_to_reports(
-	reports: dict[str, Any],
-	path: str,
-	name: str,
-	timezone: str,
-	start: datetime,
-	end: datetime,
-	timespan: int,
-	timegrain: int,
-	max_no_of_paths: int,
+	reports: dict, path: str, name: str, timezone, start, end, timespan, timegrain, max_no_of_paths
 ):
 	for slow_path in COMMONLY_SLOW_PATHS + COMMONLY_SLOW_JOBS:
 		if slow_path["path"] == path:
@@ -849,17 +706,10 @@ def add_commonly_slow_path_to_reports(
 
 
 def get_additional_duration_reports(
-	request_duration_by_path: dict[str, Any],
-	name: str,
-	timezone: str,
-	start: datetime,
-	end: datetime,
-	timespan: int,
-	timegrain: int,
-	max_no_of_paths: int,
+	request_duration_by_path, name: str, timezone, start, end, timespan, timegrain, max_no_of_paths
 ):
 	"""Get additional reports for the request duration by path"""
-	reports: dict[str, Any] = {}
+	reports = {}
 	for path_data in request_duration_by_path["datasets"][:4]:  # top 4 paths
 		add_commonly_slow_path_to_reports(
 			reports,
@@ -877,158 +727,118 @@ def get_additional_duration_reports(
 
 
 @frappe.whitelist()
-@protected("Site")
-def get_request_count_by_path(
-	name: str, timezone: str, start: str, end: str, max_no_of_paths: int = MAX_NO_OF_PATHS
-):
-	start_dt = parse_iso_datetime(start)
-	end_dt = parse_iso_datetime(end)
-	timespan, timegrain = auto_timespan_timegrain(start_dt, end_dt)
-	return {
-		"request_count_by_path": get_request_by_(
-			name, "count", timezone, start_dt, end_dt, timespan, timegrain, ResourceType.SITE, max_no_of_paths
-		)
-	}
+def get_advanced_analytics(name, timezone, start, end, max_no_of_paths=MAX_NO_OF_PATHS):
+	start = datetime.fromisoformat(start.replace("Z", "+00:00"))
+	end = datetime.fromisoformat(end.replace("Z", "+00:00"))
+	timespan, timegrain = auto_timespan_timegrain(start, end)
 
+	job_data = get_usage(name, "job", timezone, start, end, timegrain)
 
-@frappe.whitelist()
-@protected("Site")
-def get_request_duration_by_path(
-	name: str, timezone: str, start: str, end: str, max_no_of_paths: int = MAX_NO_OF_PATHS
-):
-	start_dt = parse_iso_datetime(start)
-	end_dt = parse_iso_datetime(end)
-	timespan, timegrain = auto_timespan_timegrain(start_dt, end_dt)
 	request_duration_by_path = get_request_by_(
-		name, "duration", timezone, start_dt, end_dt, timespan, timegrain, ResourceType.SITE, max_no_of_paths
-	)
-	# The slow-path breakdowns depend on the top paths of this chart, so they are
-	# computed here (in this worker) rather than as a dependent second request.
-	return {"request_duration_by_path": request_duration_by_path} | get_additional_duration_reports(
-		request_duration_by_path, name, timezone, start_dt, end_dt, timespan, timegrain, max_no_of_paths
-	)
-
-
-@frappe.whitelist()
-@protected("Site")
-def get_average_request_duration_by_path(
-	name: str, timezone: str, start: str, end: str, max_no_of_paths: int = MAX_NO_OF_PATHS
-):
-	start_dt = parse_iso_datetime(start)
-	end_dt = parse_iso_datetime(end)
-	timespan, timegrain = auto_timespan_timegrain(start_dt, end_dt)
-	return {
-		"average_request_duration_by_path": get_request_by_(
-			name,
-			"average_duration",
-			timezone,
-			start_dt,
-			end_dt,
-			timespan,
-			timegrain,
-			ResourceType.SITE,
-			max_no_of_paths,
-		)
-	}
-
-
-@frappe.whitelist()
-@protected("Site")
-def get_request_count_by_ip(
-	name: str, timezone: str, start: str, end: str, max_no_of_paths: int = MAX_NO_OF_PATHS
-):
-	start_dt = parse_iso_datetime(start)
-	end_dt = parse_iso_datetime(end)
-	timespan, timegrain = auto_timespan_timegrain(start_dt, end_dt)
-	return {
-		"request_count_by_ip": get_nginx_request_by_(
-			name, "count", timezone, start_dt, end_dt, timespan, timegrain, max_no_of_paths
-		)
-	}
-
-
-@frappe.whitelist()
-@protected("Site")
-def get_background_job_count_by_method(
-	name: str, timezone: str, start: str, end: str, max_no_of_paths: int = MAX_NO_OF_PATHS
-):
-	start_dt = parse_iso_datetime(start)
-	end_dt = parse_iso_datetime(end)
-	timespan, timegrain = auto_timespan_timegrain(start_dt, end_dt)
-	return {
-		"background_job_count_by_method": get_background_job_by_(
-			name, "count", timezone, start_dt, end_dt, timespan, timegrain, ResourceType.SITE, max_no_of_paths
-		)
-	}
-
-
-@frappe.whitelist()
-@protected("Site")
-def get_background_job_duration_by_method(
-	name: str, timezone: str, start: str, end: str, max_no_of_paths: int = MAX_NO_OF_PATHS
-):
-	start_dt = parse_iso_datetime(start)
-	end_dt = parse_iso_datetime(end)
-	timespan, timegrain = auto_timespan_timegrain(start_dt, end_dt)
-	background_job_duration_by_method = get_background_job_by_(
-		name, "duration", timezone, start_dt, end_dt, timespan, timegrain, ResourceType.SITE, max_no_of_paths
-	)
-	# The slow-job breakdowns depend on the top methods of this chart, so they are
-	# computed here (in this worker) rather than as a dependent second request.
-	return {
-		"background_job_duration_by_method": background_job_duration_by_method
-	} | get_additional_duration_reports(
-		background_job_duration_by_method,
 		name,
+		"duration",
 		timezone,
-		start_dt,
-		end_dt,
+		start,
+		end,
 		timespan,
 		timegrain,
+		ResourceType.SITE,
 		max_no_of_paths,
 	)
 
+	background_job_duration_by_method = get_background_job_by_(
+		name,
+		"duration",
+		timezone,
+		start,
+		end,
+		timespan,
+		timegrain,
+		ResourceType.SITE,
+		max_no_of_paths,
+	)
 
-@frappe.whitelist()
-@protected("Site")
-def get_average_background_job_duration_by_method(
-	name: str, timezone: str, start: str, end: str, max_no_of_paths: int = MAX_NO_OF_PATHS
-):
-	start_dt = parse_iso_datetime(start)
-	end_dt = parse_iso_datetime(end)
-	timespan, timegrain = auto_timespan_timegrain(start_dt, end_dt)
-	return {
-		"average_background_job_duration_by_method": get_background_job_by_(
+	return (
+		{
+			"request_count_by_path": get_request_by_(
+				name,
+				"count",
+				timezone,
+				start,
+				end,
+				timespan,
+				timegrain,
+				ResourceType.SITE,
+				max_no_of_paths,
+			),
+			"request_duration_by_path": request_duration_by_path,
+			"average_request_duration_by_path": get_request_by_(
+				name,
+				"average_duration",
+				timezone,
+				start,
+				end,
+				timespan,
+				timegrain,
+				ResourceType.SITE,
+				max_no_of_paths,
+			),
+			"request_count_by_ip": get_nginx_request_by_(
+				name, "count", timezone, start, end, timespan, timegrain, max_no_of_paths
+			),
+			"background_job_count_by_method": get_background_job_by_(
+				name,
+				"count",
+				timezone,
+				start,
+				end,
+				timespan,
+				timegrain,
+				ResourceType.SITE,
+				max_no_of_paths,
+			),
+			"background_job_duration_by_method": background_job_duration_by_method,
+			"average_background_job_duration_by_method": get_background_job_by_(
+				name,
+				"average_duration",
+				timezone,
+				start,
+				end,
+				timespan,
+				timegrain,
+				ResourceType.SITE,
+				max_no_of_paths,
+			),
+			"job_count": [{"value": r.count, "date": r.date} for r in job_data],
+			"job_cpu_time": [{"value": r.duration, "date": r.date} for r in job_data],
+		}
+		| get_additional_duration_reports(
+			request_duration_by_path,
 			name,
-			"average_duration",
 			timezone,
-			start_dt,
-			end_dt,
+			start,
+			end,
 			timespan,
 			timegrain,
-			ResourceType.SITE,
 			max_no_of_paths,
 		)
-	}
-
-
-@frappe.whitelist()
-@protected("Site")
-def get_background_job_usage(name: str, timezone: str, start: str, end: str):
-	start_dt = parse_iso_datetime(start)
-	end_dt = parse_iso_datetime(end)
-	_, timegrain = auto_timespan_timegrain(start_dt, end_dt)
-	job_data = get_usage(name, "job", timezone, start_dt, end_dt, timegrain)
-	return {
-		"job_count": [{"value": r.count, "date": r.date} for r in job_data],
-		"job_cpu_time": [{"value": r.duration, "date": r.date} for r in job_data],
-	}
+		| get_additional_duration_reports(
+			background_job_duration_by_method,
+			name,
+			timezone,
+			start,
+			end,
+			timespan,
+			timegrain,
+			max_no_of_paths,
+		)
+	)
 
 
 @frappe.whitelist()
 @protected("Site")
 @redis_cache(ttl=15 * 60)
-def daily_usage(name: str, timezone: str):
+def daily_usage(name, timezone):
 	timespan = 7 * 24 * 60 * 60
 	timegrain = 24 * 60 * 60
 
@@ -1048,11 +858,11 @@ def daily_usage(name: str, timezone: str):
 
 	return {
 		"data": [{"value": r.max, "date": r.date} for r in request_data],
-		"plan_limit": get_plan_config(plan).get("rate_limit", {}).get("limit", 0) if plan else 0,
+		"plan_limit": get_plan_config(plan)["rate_limit"]["limit"] if plan else 0,
 	}
 
 
-def rounded_time(dt: datetime | None = None, round_to: int = 60):
+def rounded_time(dt: datetime | None = None, round_to=60):
 	"""Round a datetime object to any time lapse in seconds
 	dt : datetime.datetime object, default now.
 	round_to : Closest number of seconds to round to, default 1 minute.
@@ -1076,7 +886,8 @@ def get_rounded_boundaries(timespan: int, timegrain: int, timezone: str = "UTC")
 	return rounded_time(start, timegrain), rounded_time(end, timegrain)
 
 
-def get_rounded_boundary(dt: datetime, timegrain: int = 60):
+@redis_cache(ttl=15 * 60)
+def get_rounded_boundary(dt: datetime, timegrain=60):
 	"""
 	Floor a datetime to the previous interval boundary.
 
@@ -1096,18 +907,7 @@ def get_rounded_boundary(dt: datetime, timegrain: int = 60):
 	return datetime.fromtimestamp(floored_ts, tz=dt.tzinfo)
 
 
-def align_to_quarter_hour(start: datetime, end: datetime, timezone: str) -> tuple[datetime, datetime]:
-	"""Widen the range to the quarter-hour marks around it."""
-	local_start = start.astimezone(pytz_timezone(timezone))
-	local_end = end.astimezone(pytz_timezone(timezone))
-	return (
-		local_start.replace(minute=local_start.minute // 15 * 15, second=0, microsecond=0),
-		local_end.replace(minute=0, second=0, microsecond=0)
-		+ timedelta(minutes=(local_end.minute // 15 + 1) * 15),
-	)
-
-
-def get_uptime(site: str, timezone: str, start: datetime, end: datetime, timegrain: int):
+def get_uptime(site, timezone, start: datetime, end: datetime, timegrain):
 	monitor_server = frappe.db.get_single_value("Press Settings", "monitor_server")
 	if not monitor_server:
 		return []
@@ -1125,14 +925,9 @@ def get_uptime(site: str, timezone: str, start: datetime, end: datetime, timegra
 			hour=0, minute=0, second=0, microsecond=0
 		) + timedelta(days=1)
 
-	# if the difference is less than an hour, set timegrain to 1 min
-	elif int((end - start).total_seconds()) < 60 * 60:
-		timegrain = 60
-		start, end = align_to_quarter_hour(start, end, timezone)
-
-	query: dict[str, str | float] = {
+	query = {
 		"query": (
-			f'avg_over_time(probe_success{{job="site", instance="{site}"}}[{timegrain}s]) or on() vector(0)'
+			f'sum(sum_over_time(probe_success{{job="site", instance="{site}"}}[{timegrain}s])) by (instance) / sum(count_over_time(probe_success{{job="site", instance="{site}"}}[{timegrain}s])) by (instance)'
 		),
 		"start": start.timestamp(),
 		"end": end.timestamp(),
@@ -1144,9 +939,7 @@ def get_uptime(site: str, timezone: str, start: datetime, end: datetime, timegra
 	buckets = []
 	if not response["data"]["result"]:
 		return []
-	for timestamp, value in sorted(
-		{ts: val for r in response["data"]["result"] for ts, val in r["values"]}.items()
-	):
+	for timestamp, value in response["data"]["result"][0]["values"]:
 		buckets.append(
 			frappe._dict(
 				{
@@ -1158,17 +951,9 @@ def get_uptime(site: str, timezone: str, start: datetime, end: datetime, timegra
 	return buckets
 
 
-def subtract_values(values: list, other: list) -> list:
-	return [max(flt(x) - flt(y), 0) for x, y in zip(values, other, strict=True)]
-
-
-def dataset_total(dataset: Dataset) -> float:
-	return sum(value for value in dataset["values"] if value)
-
-
 def normalize_datasets(datasets: list[Dataset]) -> list[Dataset]:
 	"""Merge similar queries and sum their durations/counts"""
-	n_datasets: dict[str, Dataset] = {}
+	n_datasets = {}
 	for data_dict in datasets:
 		n_query = normalize_query(data_dict["path"])
 		if n_datasets.get(n_query):
@@ -1184,15 +969,15 @@ def normalize_datasets(datasets: list[Dataset]) -> list[Dataset]:
 
 @redis_cache(ttl=15 * 60)
 def get_request_by_(
-	name: str,
+	name,
 	agg_type: AggType,
 	timezone: str,
 	start: datetime,
 	end: datetime,
 	timespan: int,
 	timegrain: int,
-	resource_type: ResourceType = ResourceType.SITE,
-	max_no_of_paths: int = MAX_NO_OF_PATHS,
+	resource_type=ResourceType.SITE,
+	max_no_of_paths=MAX_NO_OF_PATHS,
 ):
 	"""
 	:param name: site/server name depending on resource_type
@@ -1209,7 +994,7 @@ def get_request_by_(
 
 @redis_cache(ttl=15 * 60)
 def get_nginx_request_by_(
-	name: str,
+	name,
 	agg_type: AggType,
 	timezone: str,
 	start: datetime,
@@ -1233,15 +1018,15 @@ def get_nginx_request_by_(
 
 @redis_cache(ttl=15 * 60)
 def get_background_job_by_(
-	site: str,
-	agg_type: AggType,
-	timezone: str,
-	start: datetime,
-	end: datetime,
-	timespan: int,
-	timegrain: int,
-	resource_type: ResourceType = ResourceType.SITE,
-	max_no_of_paths: int = MAX_NO_OF_PATHS,
+	site,
+	agg_type,
+	timezone,
+	start,
+	end,
+	timespan,
+	timegrain,
+	resource_type=ResourceType.SITE,
+	max_no_of_paths=MAX_NO_OF_PATHS,
 ):
 	return BackgroundJobGroupByChart(
 		site, agg_type, timezone, start, end, timespan, timegrain, resource_type, max_no_of_paths
@@ -1249,7 +1034,6 @@ def get_background_job_by_(
 
 
 @frappe.whitelist()
-@protected("Site")
 def get_slow_logs_by_query(
 	name: str,
 	agg_type: str,
@@ -1259,16 +1043,16 @@ def get_slow_logs_by_query(
 	normalize: bool = False,
 	max_no_of_paths: int = MAX_QUERIES,
 ):
-	start_dt = parse_iso_datetime(start)
-	end_dt = parse_iso_datetime(end)
-	timespan, timegrain = auto_timespan_timegrain(start_dt, end_dt)
+	start = datetime.fromisoformat(start.replace("Z", "+00:00"))
+	end = datetime.fromisoformat(end.replace("Z", "+00:00"))
+	timespan, timegrain = auto_timespan_timegrain(start, end)
 
 	return get_slow_logs(
 		name,
 		agg_type,
 		timezone,
-		start_dt,
-		end_dt,
+		start,
+		end,
 		timespan,
 		timegrain,
 		ResourceType.SITE,
@@ -1279,17 +1063,16 @@ def get_slow_logs_by_query(
 
 @redis_cache(ttl=15 * 60)
 def get_slow_logs(
-	name: str,
-	agg_type: AggType,
-	timezone: str,
-	start: datetime,
-	end: datetime,
-	timespan: int,
-	timegrain: int,
-	resource_type: ResourceType = ResourceType.SITE,
-	normalize: bool = False,
-	max_no_of_paths: int = MAX_NO_OF_PATHS,
-	group_by_query: bool = False,
+	name,
+	agg_type,
+	timezone,
+	start,
+	end,
+	timespan,
+	timegrain,
+	resource_type=ResourceType.SITE,
+	normalize=False,
+	max_no_of_paths=MAX_NO_OF_PATHS,
 ):
 	return SlowLogGroupByChart(
 		normalize,
@@ -1302,7 +1085,6 @@ def get_slow_logs(
 		timegrain,
 		resource_type,
 		max_no_of_paths,
-		group_by_query=group_by_query,
 	).run()
 
 
@@ -1471,10 +1253,10 @@ class GenerateReportReports(BackgroundJobGroupByChart):
 				self.search = self.search.exclude("match_phrase", json__site=path)
 
 
-def get_usage(site: str, type: str, timezone: str, start: datetime, end: datetime, timegrain: int):
+def get_usage(site, type, timezone, start, end, timegrain):
 	log_server = frappe.db.get_single_value("Press Settings", "log_server")
 	if not log_server:
-		return []
+		return {"datasets": [], "labels": []}
 
 	url = f"https://{log_server}/elasticsearch/filebeat-*/_search"
 	password = get_decrypted_password("Log Server", log_server, "kibana_password")
@@ -1514,10 +1296,10 @@ def get_usage(site: str, type: str, timezone: str, start: datetime, end: datetim
 
 	response = requests.post(url, json=query, auth=("frappe", password)).json()
 
-	buckets: list[UsagePoint] = []
+	buckets = []
 
 	if not response.get("aggregations"):
-		return []
+		return {"datasets": [], "labels": []}
 
 	for bucket in response["aggregations"]["date_histogram"]["buckets"]:
 		buckets.append(
@@ -1536,7 +1318,7 @@ def get_usage(site: str, type: str, timezone: str, start: datetime, end: datetim
 	return buckets
 
 
-def get_current_cpu_usage(site: str):
+def get_current_cpu_usage(site):
 	try:
 		log_server = frappe.db.get_single_value("Press Settings", "log_server")
 		if not log_server:
@@ -1567,8 +1349,8 @@ def get_current_cpu_usage(site: str):
 		return 0
 
 
-def get_current_cpu_usage_for_sites_on_server(server: str):
-	result: dict[str, float] = {}
+def get_current_cpu_usage_for_sites_on_server(server):
+	result = {}
 	with suppress(Exception):
 		log_server = frappe.db.get_single_value("Press Settings", "log_server")
 		if not log_server:
@@ -1639,8 +1421,8 @@ def get_current_cpu_usage_for_sites_on_server(server: str):
 @frappe.whitelist()
 @protected("Site")
 @site.feature("monitor_access")
-def request_logs(site: str, timezone: str, date: str, sort: str | None = None, start: int = 0):
-	result: list[RequestLogData] = []
+def request_logs(site, timezone, date, sort=None, start=0):
+	result = []
 	log_server = frappe.db.get_single_value("Press Settings", "log_server")
 	if not log_server:
 		frappe.log_error("Log server not configured")
@@ -1658,8 +1440,7 @@ def request_logs(site: str, timezone: str, date: str, sort: str | None = None, s
 		"Time (Descending)": {"@timestamp": "desc"},
 		"CPU Time (Descending)": {"json.duration": "desc"},
 	}
-	sort_key = sort if sort is not None else "CPU Time (Descending)"
-	sort_value = sort_options.get(sort_key, sort_options["CPU Time (Descending)"])
+	sort_value = sort_options.get(sort, sort_options["CPU Time (Descending)"])
 
 	query = {
 		"query": {
@@ -1689,7 +1470,7 @@ def request_logs(site: str, timezone: str, date: str, sort: str | None = None, s
 		return result
 
 	for hit in data_json.get("hits", {}).get("hits", []):
-		data = cast("RequestLogData", hit.get("_source", {}).get("json", {}))
+		data = hit.get("_source", {}).get("json", {})
 		if not data:
 			continue
 		try:
@@ -1708,9 +1489,7 @@ def request_logs(site: str, timezone: str, date: str, sort: str | None = None, s
 @frappe.whitelist()
 @protected("Site")
 @site.feature("monitor_access")
-def binary_logs(
-	site: str, start_time: datetime, end_time: datetime, pattern: str = ".*", max_lines: int = 4000
-):
+def binary_logs(site, start_time, end_time, pattern: str = ".*", max_lines: int = 4000):
 	filters = frappe._dict(
 		site=site,
 		database=frappe.db.get_value("Site", site, "database_name"),
@@ -1726,13 +1505,13 @@ def binary_logs(
 @frappe.whitelist()
 @protected("Site")
 @site.feature("monitor_access")
-def mariadb_processlist(site: str):
-	site_doc: Site = frappe.get_doc("Site", site)  # type: ignore
-	agent = Agent(site_doc.server)
-	rows = agent.fetch_database_processes(site_doc)
+def mariadb_processlist(site):
+	site = frappe.get_doc("Site", site)
+	agent = Agent(site.server)
+	rows = agent.fetch_database_processes(site)
 	for row in rows:
 		row["state"] = row["state"].capitalize()
-		row["query"] = format_sql(row["query"] or "")
+		row["query"] = sqlparse.format((row["query"] or "").strip(), keyword_case="upper", reindent=True)
 	return rows
 
 
@@ -1740,13 +1519,13 @@ def mariadb_processlist(site: str):
 @protected("Site")
 @site.feature("monitor_access")
 def mariadb_slow_queries(
-	site: str,
-	start_datetime: str | datetime,
-	stop_datetime: str | datetime,
-	max_lines: int = 1000,
-	search_pattern: str = ".*",
-	normalize_queries: bool = True,
-	analyze: bool = False,
+	site,
+	start_datetime,
+	stop_datetime,
+	max_lines=1000,
+	search_pattern=".*",
+	normalize_queries=True,
+	analyze=False,
 ):
 	meta = frappe._dict(
 		{
@@ -1766,7 +1545,7 @@ def mariadb_slow_queries(
 @frappe.whitelist()
 @protected("Site")
 @site.feature("monitor_access")
-def deadlock_report(site: str, start_datetime: datetime, stop_datetime: datetime, max_log_size: int = 500):
+def deadlock_report(site, start_datetime, stop_datetime, max_log_size=500):
 	from press.press.report.mariadb_deadlock_browser.mariadb_deadlock_browser import (
 		execute,
 	)
@@ -1786,7 +1565,7 @@ def deadlock_report(site: str, start_datetime: datetime, stop_datetime: datetime
 # MARKETPLACE - Plausible
 @frappe.whitelist(allow_guest=True)
 @protected("Marketplace App")
-def plausible_analytics(name: str):
+def plausible_analytics(name):
 	response = {}
 	settings = frappe.get_single("Press Settings")
 	api_endpoints = {
@@ -1812,22 +1591,24 @@ def plausible_analytics(name: str):
 				unique_visitors = [{"value": d["visitors"], "date": d["date"]} for d in res]
 				response.update({"pageviews": pageviews, "visitors": unique_visitors})
 
-	response["weekly_installs"] = get_weekly_installs(name)
-	return response
-
-
-def get_weekly_installs(app: str) -> list[dict]:
-	activity = frappe.qb.DocType("Site Activity")
-	return (
-		frappe.qb.from_(activity)
-		.select(DateFormat(activity.creation, "%Y-%m-%d").as_("date"), Count("*").as_("value"))
-		.where(activity.action == "Install App")
-		.where(activity.creation >= frappe.utils.add_to_date(frappe.utils.today(), weeks=-8))
-		.where(activity.reason == app)
-		.groupby(Week(activity.creation))
-		.orderby("date")
-		.run(as_dict=True)
+	response.update(
+		{
+			"weekly_installs": frappe.db.sql(
+				f"""
+		SELECT DATE_FORMAT(sa.creation, '%Y-%m-%d') AS date, COUNT(*) AS value
+		FROM `tabSite Activity` as sa
+		WHERE sa.action = 'Install App'
+		AND sa.creation >= DATE_SUB(CURDATE(), INTERVAL 8 WEEK)
+		AND sa.reason = '{name}'
+		GROUP BY WEEK(sa.creation)
+		ORDER BY date
+		""",
+				as_dict=True,
+			),
+		}
 	)
+
+	return response
 
 
 def get_doctype_name(table_name: str) -> str:
@@ -1836,7 +1617,7 @@ def get_doctype_name(table_name: str) -> str:
 
 @frappe.whitelist()
 @protected("Site")
-def mariadb_add_suggested_index(name: str, table: str, column: str):
+def mariadb_add_suggested_index(name, table, column):
 	record_exists = frappe.db.exists(
 		"Agent Job",
 		{

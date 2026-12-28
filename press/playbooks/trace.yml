@@ -13,4 +13,3 @@
     - role: filebeat
     - role: docker
     - role: sentry
-    - role: fail2ban
