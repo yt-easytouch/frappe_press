@@ -382,6 +382,13 @@ const dropdownOptions = computed(() => {
 			icon: 'package',
 			onClick: appVersions,
 		},
+		{
+			label: 'Redeploy Without Cache',
+			icon: 'refresh-cw',
+			condition: () =>
+				canRedeploy.value && !activeBuild.value.is_cache_failure,
+			onClick: () => redeploy(true),
+		},
 	]
 
 	return list.filter((option) => option.condition?.() ?? true)
@@ -466,14 +473,22 @@ const activeBuild = computed(
 			?.deploy_information?.last_deploy,
 )
 
+const canRedeploy = computed(
+	() =>
+		!props.deployview &&
+		!!activeBuild.value &&
+		!['Draft', 'Preparing', 'Running', 'Pending'].includes(
+			activeBuild.value.status,
+		),
+)
+
 const redeployDialogs = {
 	cache: {
 		title: 'Redeploy Without Cache',
 		message: `
-				This deploy failed due to a build cache issue.<br><br>
+				This will start a <strong>fresh build with the Docker build cache and the app asset cache disabled</strong>.<br><br>
 				<div class="text-bg-base bg-surface-gray-2 p-2 rounded-md">
-				This will start a <strong>fresh build with the Docker build cache disabled</strong>,
-				which can take significantly longer than a cached build.
+				Use it when a cached build fails or looks stale. It can take significantly longer than a cached build.
 				</div>
 				`,
 	},
@@ -573,7 +588,7 @@ const redeploy = (noCache: boolean) => {
 
 			<Button
 				@click="redeploy(activeBuild.is_cache_failure)"
-				v-if="!deployview && activeBuild && !['Draft', 'Preparing', 'Running', 'Pending'].includes(activeBuild.status)"
+				v-if="canRedeploy"
 			>
 				{{ activeBuild.is_cache_failure ? 'Redeploy Without Cache' : 'Redeploy' }}
 			</Button>
