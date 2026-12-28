@@ -73,7 +73,7 @@
 							v-for="resource in resources"
 							class="text-base border rounded-xl px-2 py-2"
 						>
-							{{ resource.label }}
+							{{ resource.document_name }}
 						</div>
 					</div>
 				</div>

@@ -14,4 +14,3 @@
     - role: alertmanager
     - role: blackbox_exporter
     - role: grafana
-    - role: fail2ban

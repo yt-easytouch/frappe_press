@@ -73,7 +73,6 @@ class SiteMigration(Document):
 		scheduled_time: DF.Datetime | None
 		site: DF.Link
 		skip_failing_patches: DF.Check
-		skip_migrate: DF.Check
 		source_bench: DF.Link
 		source_cluster: DF.Link
 		source_server: DF.Link
@@ -87,10 +86,6 @@ class SiteMigration(Document):
 		site: Site = frappe.get_doc("Site", self.site)
 		site.check_move_scheduled()
 		site.check_fatal_site_update()
-
-	def validate(self):
-		if self.skip_migrate:
-			self.skip_failing_patches = 1
 
 	def check_for_existing_domains(self):
 		"""
@@ -113,9 +108,7 @@ class SiteMigration(Document):
 
 	def validate_bench(self):
 		if frappe.db.get_value("Bench", self.destination_bench, "status", for_update=True) != "Active":
-			frappe.throw(
-				"The destination bench isn't active, so the site can't be moved to it. Please choose an active bench and try again."
-			)
+			frappe.throw("Destination bench does not exist")
 
 	@cached_property
 	def last_backup(self) -> SiteBackup | None:
@@ -630,8 +623,6 @@ class SiteMigration(Document):
 				"step_title": self.remove_site_from_source_proxy.__doc__,
 				"method_name": self.remove_site_from_source_proxy.__name__,
 				"status": "Pending",
-				"condition": frappe.db.get_value("Server", self.source_server, "proxy_server")
-				!= frappe.db.get_value("Server", self.destination_server, "proxy_server"),
 			},
 			{
 				"step_title": self.restore_site_on_destination_proxy.__doc__,
@@ -655,9 +646,7 @@ class SiteMigration(Document):
 			},
 		]
 		for step in steps:
-			if step.get("condition", None) is None or step["condition"]:
-				step.pop("condition", None)
-				self.append("steps", step)
+			self.append("steps", step)
 
 	def deactivate_site_on_source_server(self):
 		"""Deactivate site on source"""
@@ -707,9 +696,7 @@ class SiteMigration(Document):
 				site.remove_dns_record(source_proxy)
 		elif self.is_standalone_migration:
 			site.create_dns_record()
-		return agent.new_site_from_backup(
-			site, skip_failing_patches=self.skip_failing_patches, skip_migrate=self.skip_migrate
-		)
+		return agent.new_site_from_backup(site, skip_failing_patches=self.skip_failing_patches)
 
 	def restore_site_on_destination_proxy(self):
 		"""Restore site on destination proxy"""
@@ -877,22 +864,10 @@ class SiteMigration(Document):
 
 		return steps
 
-	@property
-	def is_destination_unified(self):
-		return bool(frappe.db.get_value("Server", self.destination_server, "is_unified_server"))
 
-
-def process_required_job_callbacks(job, site_migration: SiteMigration):
+def process_required_job_callbacks(job):
 	if job.job_type == "Backup Site":
 		process_backup_site_job_update(job)
-	elif job.job_type == "New Site from Backup" and job.status == "Success":
-		if not site_migration.is_destination_unified:
-			return
-		site = Site("Site", site_migration.site)
-		site.bench = site_migration.destination_bench
-		Agent(site_migration.destination_server).create_database_access_credentials(
-			site=site
-		)  # In case the permissions are missing correct them
 
 
 def job_matches_site_migration(job, site_migration_name: str):
@@ -910,7 +885,7 @@ def process_site_migration_job_update(job, site_migration_name: str):
 		log_error("Extra Job found during Site Migration", job=job.as_dict())
 		return
 
-	process_required_job_callbacks(job, site_migration)
+	process_required_job_callbacks(job)
 	site_migration.update_next_step_status(job.status)
 
 	if site_migration.is_cleanup_done(job):

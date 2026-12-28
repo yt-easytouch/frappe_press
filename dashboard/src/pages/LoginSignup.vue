@@ -35,7 +35,7 @@
 								</Button>
 								<Button
 									:loading="$resources.googleLogin.loading"
-									@click="continueWithGoogle"
+									@click="$resources.googleLogin.submit()"
 								>
 									<div class="flex items-center">
 										<GoogleIcon class="w-4" />
@@ -163,12 +163,6 @@
 									variant="outline"
 									required
 								/>
-								<p
-									v-if="emailHasCapitalLetters"
-									class="mt-2 text-sm text-yellow-700"
-								>
-									The email you entered has capital letters
-								</p>
 								<!-- OAuth Authentication -->
 								<template v-if="isOauthLogin && !usePassword">
 									<Button class="mt-4" variant="solid" type="submit">
@@ -285,25 +279,9 @@
 									v-model="email"
 									required
 								/>
-								<div
-									v-if="signupDomainBlocked"
-									class="mt-3 rounded bg-surface-amber-2 p-3 text-p-sm text-ink-amber-3"
-								>
-									Sign-up is open only to
-									{{ allowedSignupDomains.map((d) => '@' + d).join(', ') }}
-									email addresses.
-									<template v-if="signupContactLinks.length">
-										To sign up with another email, contact the team:
-										<template v-for="(link, i) in signupContactLinks" :key="link.href">
-											<a class="font-medium underline" :href="link.href">{{ link.text }}</a>
-											<span v-if="i < signupContactLinks.length - 1">, </span>
-										</template>
-									</template>
-								</div>
 								<Button
 									class="mt-4"
 									:loading="$resources.signup.loading"
-									:disabled="signupDomainBlocked"
 									variant="solid"
 									type="submit"
 								>
@@ -317,19 +295,19 @@
 							class="mt-4 flex flex-col"
 							v-if="!hasForgotPassword && !isOauthLogin && !is2FA"
 						>
-							<div class="text-p-base" v-if="$route.name === 'Signup'">
-								<span class="text-ink-gray-6">
+							<div v-if="$route.name === 'Signup'">
+								<span class="text-base font-normal text-gray-600">
 									{{ 'By signing up, you agree to our ' }}
 								</span>
 								<a
-									class="text-ink-gray-9 underline hover:text-ink-gray-7"
+									class="text-base font-normal text-gray-900 underline hover:text-gray-700"
 									href="https://frappecloud.com/policies"
 								>
 									Terms & Policies
 								</a>
 							</div>
-							<div class="mt-2" v-if="!(otpRequested || resetPasswordEmailSent)">
-								<span class="text-p-base text-ink-gray-6">
+							<div v-if="!(otpRequested || resetPasswordEmailSent)">
+								<span class="text-base font-normal text-gray-600">
 									{{
 										$route.name == 'Login'
 											? 'New member? '
@@ -337,7 +315,7 @@
 									}}
 								</span>
 								<router-link
-									class="text-p-base text-ink-gray-9 underline hover:text-ink-gray-7"
+									class="text-base font-normal text-gray-900 underline hover:text-gray-700"
 									:to="{
 										name: $route.name == 'Login' ? 'Signup' : 'Login',
 										query: { ...$route.query, forgot: undefined },
@@ -401,18 +379,18 @@
 						</form>
 						<div class="mt-4 space-y-2">
 							<div v-if="$route.name === 'Signup'">
-								<span class="text-base font-normal text-ink-gray-6">
+								<span class="text-base font-normal text-gray-600">
 									{{ 'By signing up, you agree to our ' }}
 								</span>
 								<a
-									class="text-base font-normal text-ink-gray-9 underline hover:text-ink-gray-7"
+									class="text-base font-normal text-gray-900 underline hover:text-gray-700"
 									href="https://frappecloud.com/policies"
 								>
 									Terms & Policies
 								</a>
 							</div>
 							<div>
-								<span class="text-base font-normal text-ink-gray-6">
+								<span class="text-base font-normal text-gray-600">
 									{{
 										$route.name == 'Login'
 											? 'New member? '
@@ -420,7 +398,7 @@
 									}}
 								</span>
 								<router-link
-									class="text-base font-normal text-ink-gray-9 underline hover:text-ink-gray-7"
+									class="text-base font-normal text-gray-900 underline hover:text-gray-700"
 									:to="{
 										name: $route.name == 'Login' ? 'Signup' : 'Login',
 										query: { ...$route.query, forgot: undefined },
@@ -434,7 +412,7 @@
 						</div>
 					</div>
 					<div
-						class="text-p-base text-ink-gray-7"
+						class="text-p-base text-gray-700"
 						v-else-if="resetPasswordEmailSent"
 					>
 						<p>
@@ -446,39 +424,16 @@
 						</p>
 					</div>
 				</template>
-
+				<template v-slot:logo v-if="saasProduct">
+					<div class="flex space-x-2">
+						<img
+							class="inline-block h-[38px] w-[38px] rounded-sm"
+							:src="saasProduct?.logo"
+						/>
+					</div>
+				</template>
 			</LoginBox>
 		</div>
-
-		<Dialog
-			v-model="showReactivateAccountDialog"
-			:options="{ title: 'Reactivate Account', size :'sm' }"
-			@close="cancelReactivation"
-		>
-			<template v-slot:body-content>
-				<p class="text-p-base text-ink-gray-7">
-					This account is disabled. Reactivating restores your account and
-					resumes billing.
-				</p>
-				<ErrorMessage
-					class="mt-2"
-					:message="$resources.reactivateAccount.error"
-				/>
-			</template>
-
-			<template v-slot:actions>
-				<div class="flex justify-end gap-2">
-					<Button @click="cancelReactivation">Cancel</Button>
-					<Button
-						variant="solid"
-						:loading="$resources.reactivateAccount.loading"
-						@click="$resources.reactivateAccount.submit()"
-					>
-						Reactivate
-					</Button>
-				</div>
-			</template>
-		</Dialog>
 	</div>
 </template>
 
@@ -489,7 +444,6 @@ import GoogleIcon from '@/components/icons/GoogleIcon.vue';
 import { toast } from 'vue-sonner';
 import { getToastErrorMessage } from '../utils/toast';
 import { h } from 'vue';
-import { call } from 'frappe-ui';
 import CustomToast from '../components/CustomToast.vue';
 
 export default {
@@ -512,16 +466,10 @@ export default {
 			otpResendCountdown: 0,
 			resetPasswordEmailSent: false,
 			on2FARecovery: false,
-			showReactivateAccountDialog: Boolean(window.account_disabled),
 		};
 	},
 	mounted() {
 		this.email = localStorage.getItem('login_email');
-		if (this.$route.name === 'Signup' && this.$route.query.product) {
-			this.$pulse?.capture('signup_viewed', {
-				product: this.$route.query.product,
-			});
-		}
 		if (window.posthog?.__loaded) {
 			window.posthog.identify(this.email || window.posthog.get_distinct_id(), {
 				app: 'frappe_cloud',
@@ -543,8 +491,8 @@ export default {
 						h(CustomToast, {
 							html: `
 							You are not part of an active team<br/>
-							<span class="text-sm text-ink-gray-8">
-								If the issue persists, please contact
+							<span class="text-sm text-gray-800">
+								If the issue persists, please contact 
 								<a href="https://support.frappe.io" class="font-medium underline" target="_blank" rel="noopener noreferrer">
 									support.
 								</a>
@@ -574,7 +522,6 @@ export default {
 					email: this.email,
 					referrer: this.getReferrerIfAny(),
 					product: this.$route.query.product,
-					aid: this.getAidIfAny(),
 				},
 				onSuccess(account_request) {
 					this.account_request = account_request;
@@ -594,12 +541,18 @@ export default {
 					if (errorMessage.includes('is already registered')) {
 						localStorage.setItem('login_email', this.email);
 
-						this.$router.push({
-							name: 'Login',
-							query: {
-								product: this.$route.query?.product,
-							},
-						});
+						if (this.$route.query?.product) {
+							this.$router.push({
+								name: 'Login',
+								query: {
+									redirect: `/dashboard/create-site/${this.$route.query.product}/setup`,
+								},
+							});
+						} else {
+							this.$router.push({
+								name: 'Login',
+							});
+						}
 					}
 				},
 			};
@@ -643,9 +596,7 @@ export default {
 				onSuccess() {
 					this.otpSent = true;
 					this.otpResendCountdown = 30;
-					toast.success(
-						'If an account exists for this email, we sent it a verification code',
-					);
+					toast.success('Verification code sent to your email');
 				},
 				onError(err) {
 					toast.error(
@@ -710,15 +661,6 @@ export default {
 				url: 'press.api.account.is_2fa_enabled',
 			};
 		},
-		reactivateAccount() {
-			return {
-				url: 'press.api.account.reactivate_account',
-				onSuccess(team) {
-					localStorage.setItem('current_team', team);
-					window.location.href = '/dashboard';
-				},
-			};
-		},
 		verify2FA() {
 			return {
 				url: 'press.api.account.verify_2fa',
@@ -780,20 +722,8 @@ export default {
 				}
 			} else if (this.hasForgotPassword) {
 				await this.checkTwoFactorAndResetPassword();
-			} else if (!this.signupDomainBlocked) {
-				this.capturePulseSignupMethod('email');
+			} else {
 				this.$resources.signup.submit();
-			}
-		},
-		continueWithGoogle() {
-			this.capturePulseSignupMethod('google');
-			this.$resources.googleLogin.submit();
-		},
-		capturePulseSignupMethod(method) {
-			if (this.$route.name === 'Signup' && this.$route.query.product) {
-				this.$pulse?.capture(`signup_via_${method}`, {
-					product: this.$route.query.product,
-				});
 			}
 		},
 
@@ -866,11 +796,6 @@ export default {
 			const searchParams = new URLSearchParams(params);
 			return searchParams.get('referrer');
 		},
-		getAidIfAny() {
-			// Pulse anonymous id forwarded from the product website (?aid=…), so
-			// pre-signup browsing stitches to this account at team creation.
-			return new URLSearchParams(location.search).get('aid');
-		},
 		async login() {
 			await this.$session.login.submit(
 				{
@@ -895,63 +820,17 @@ export default {
 				},
 			);
 		},
-		cancelReactivation() {
-			this.showReactivateAccountDialog = false;
-			this.$session.logoutWithoutReload.submit();
-		},
-		async afterLogin() {
+		afterLogin(res) {
+			let loginRoute = `/dashboard${res.dashboard_route || '/'}`;
+			// if query param redirect is present, redirect to that route
+			if (this.$route.query.redirect) {
+				loginRoute = this.$route.query.redirect;
+			}
 			localStorage.setItem('login_email', this.email);
-
-			// Restrict redirect to relative paths.
-			const redirect = this.$route.query.redirect;
-			if (redirect && redirect.startsWith('/') && !redirect.startsWith('//')) {
-				window.location.href = redirect;
-				return;
-			}
-			let loginRoute = '/dashboard/';
-			try {
-				const route = await call('press.api.account.get_route_on_login');
-				const product = this.$route.query.product;
-				if (route === '/quickstart' && product) {
-					loginRoute = `/dashboard/quickstart?product=${product}`;
-				} else {
-					loginRoute = `/dashboard${route || '/'}`;
-				}
-			} catch (e) {
-				loginRoute = '/dashboard/';
-			}
-			if (loginRoute.includes('/welcome')) {
-				let separator = loginRoute.includes('?') ? '&' : '?';
-				loginRoute = `${loginRoute}${separator}post_login=1`;
-			}
 			window.location.href = loginRoute;
 		},
 	},
 	computed: {
-		allowedSignupDomains() {
-			return this.$resources.signupSettings.data?.allowed_signup_email_domains || [];
-		},
-		signupDomainBlocked() {
-			// Wait for a full domain, so the notice does not flash while typing.
-			const domain = (this.email || '').split('@')[1]?.trim().toLowerCase();
-			return (
-				this.$route.name === 'Signup' &&
-				this.allowedSignupDomains.length > 0 &&
-				Boolean(domain?.includes('.')) &&
-				!this.allowedSignupDomains.includes(domain)
-			);
-		},
-		signupContactLinks() {
-			// Turn the emails and phone numbers in the contact text into links.
-			const contact = this.$resources.signupSettings.data?.signup_contact || '';
-			const parts = contact.match(/[\w.+-]+@[\w-]+\.[\w.]+|\+?\d[\d\s-]{6,}\d/g) || [];
-			return parts.map((text) => ({
-				text: text.trim(),
-				href: text.includes('@')
-					? `mailto:${text.trim()}`
-					: `tel:${text.replace(/[\s-]/g, '')}`,
-			}));
-		},
 		error() {
 			if (this.$resources.signup.error) {
 				return this.$resources.signup.error;
@@ -960,6 +839,9 @@ export default {
 			if (this.$resources.resetPassword.error) {
 				return this.$resources.resetPassword.error;
 			}
+		},
+		saasProduct() {
+			return this.$resources.signupSettings.data?.product_trial;
 		},
 		isLogin() {
 			return this.$route.name == 'Login' && !this.$route.query.forgot;
@@ -979,9 +861,6 @@ export default {
 		},
 		emailDomain() {
 			return this.email?.includes('@') ? this.email?.split('@').pop() : '';
-		},
-		emailHasCapitalLetters() {
-			return /[A-Z]/.test(this.email || '');
 		},
 		isOauthLogin() {
 			return (
@@ -1029,21 +908,21 @@ export default {
 				return 'Log in to your account';
 			} else {
 				if (this.saasProduct) {
-					return `Sign up for ${this.saasProduct.title}`;
+					return `Sign up to create your ${this.saasProduct.title} site`;
 				}
 
 				return 'Create your Easytouch Cloud account';
 			}
-			return 'Signup to your Easytouch Cloud account';
 		},
 		subtitle() {
 			if (this.hasForgotPassword) {
 				return 'Enter your email address to reset your password';
-			} else if (this.isLogin) {
+			} else {
+				if (this.saasProduct) {
+					return `Get started and explore the easiest way to use ${this.saasProduct.title}`;
+				}
 				return 'Get started and explore the easiest way to use all Frappe apps';
 			}
-
-			return 'Hosting platform for Frappe apps';
 		},
 	},
 };

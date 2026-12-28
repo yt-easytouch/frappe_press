@@ -47,18 +47,17 @@ def check_hooks_exists(hooks_path: str | None) -> CheckResult:
 	if hooks_path is None:
 		return CheckResult(
 			check_id="dep_hooks_exists",
-			check_name="Check whether hooks.py exists",
+			check_name="hooks.py Exists",
 			category=CATEGORY,
 			severity="Critical",
 			result="Fail",
 			message="hooks.py not found in the app",
 			remediation="Add a hooks.py file in the app's root package directory.",
-			is_blocking=True,
 		)
 
 	return CheckResult(
 		check_id="dep_hooks_exists",
-		check_name="Check whether hooks.py exists",
+		check_name="hooks.py Exists",
 		category=CATEGORY,
 		severity="Critical",
 		result="Pass",
@@ -73,19 +72,18 @@ def check_hooks_syntax(hooks_path: str) -> CheckResult:
 	except SyntaxError as e:
 		return CheckResult(
 			check_id="dep_hooks_syntax",
-			check_name="Check whether hooks.py has valid syntax",
+			check_name="hooks.py Valid Syntax",
 			category=CATEGORY,
 			severity="Critical",
 			result="Fail",
 			message="hooks.py has invalid Python syntax",
 			details=json.dumps({"line": e.lineno, "error": str(e.msg)}),
 			remediation="Fix the syntax error and verify locally with: python -c \"import ast; ast.parse(open('hooks.py').read())\"",
-			is_blocking=True,
 		)
 
 	return CheckResult(
 		check_id="dep_hooks_syntax",
-		check_name="Check whether hooks.py has valid syntax",
+		check_name="hooks.py Valid Syntax",
 		category=CATEGORY,
 		severity="Critical",
 		result="Pass",
@@ -104,19 +102,18 @@ def check_no_symlinks(clone_dir: str) -> CheckResult:
 	if symlinks:
 		return CheckResult(
 			check_id="dep_no_symlinks",
-			check_name="Check for symlinks in the app",
+			check_name="No Symlinks",
 			category=CATEGORY,
 			severity="Critical",
 			result="Fail",
 			message=f"Found {len(symlinks)} symlink(s) in the app — symlinks cause build errors",
 			details=json.dumps({"symlinks": symlinks[:20]}),
 			remediation="Replace symlinks with actual files or proper Python/JS imports.",
-			is_blocking=True,
 		)
 
 	return CheckResult(
 		check_id="dep_no_symlinks",
-		check_name="Check for symlinks in the app",
+		check_name="No Symlinks",
 		category=CATEGORY,
 		severity="Critical",
 		result="Pass",
@@ -157,7 +154,7 @@ def check_init_no_side_effects(clone_dir: str) -> CheckResult:  # noqa: C901
 	if violations:
 		return CheckResult(
 			check_id="dep_init_side_effects",
-			check_name="Check for side-effects in __init__.py",
+			check_name="No Side-Effects in __init__.py",
 			category=CATEGORY,
 			severity="Major",
 			result="Fail",
@@ -165,12 +162,11 @@ def check_init_no_side_effects(clone_dir: str) -> CheckResult:  # noqa: C901
 			details=json.dumps({"violations": violations[:20]}),
 			remediation="Remove print statements and other bare function calls from __init__.py. "
 			"These run on every bench command and can break CLI output.",
-			is_blocking=True,
 		)
 
 	return CheckResult(
 		check_id="dep_init_side_effects",
-		check_name="Check for side-effects in __init__.py",
+		check_name="No Side-Effects in __init__.py",
 		category=CATEGORY,
 		severity="Major",
 		result="Pass",
@@ -188,9 +184,9 @@ def check_app_name_consistency(clone_dir: str, hooks_path: str) -> CheckResult:
 	if hooks_app_name is None:
 		return CheckResult(
 			check_id="dep_app_name_consistency",
-			check_name="app_name consistency",
+			check_name="app_name Consistency",
 			category=CATEGORY,
-			severity="Critical",
+			severity="Major",
 			result="Fail",
 			message="No app_name variable found in hooks.py",
 			remediation='Add app_name = "your_app" in hooks.py matching your package directory name.',
@@ -202,9 +198,9 @@ def check_app_name_consistency(clone_dir: str, hooks_path: str) -> CheckResult:
 	if hooks_app_name != package_dir:
 		return CheckResult(
 			check_id="dep_app_name_consistency",
-			check_name="app_name consistency",
+			check_name="app_name Consistency",
 			category=CATEGORY,
-			severity="Critical",
+			severity="Major",
 			result="Fail",
 			message=f"app_name '{hooks_app_name}' in hooks.py does not match package directory '{package_dir}'",
 			details=json.dumps({"hooks_app_name": hooks_app_name, "package_dir": package_dir}),
@@ -213,9 +209,9 @@ def check_app_name_consistency(clone_dir: str, hooks_path: str) -> CheckResult:
 
 	return CheckResult(
 		check_id="dep_app_name_consistency",
-		check_name="app_name consistency",
+		check_name="app_name Consistency",
 		category=CATEGORY,
-		severity="Critical",
+		severity="Major",
 		result="Pass",
 		message=f"app_name '{hooks_app_name}' matches package directory",
 	)
@@ -233,7 +229,7 @@ def check_required_apps(hooks_path: str) -> CheckResult:
 	except Exception:
 		return CheckResult(
 			check_id="dep_required_apps",
-			check_name="Check whether required_apps is well-formed",
+			check_name="required_apps Valid",
 			category=CATEGORY,
 			severity="Major",
 			result="Fail",
@@ -244,7 +240,7 @@ def check_required_apps(hooks_path: str) -> CheckResult:
 	if not required_apps:
 		return CheckResult(
 			check_id="dep_required_apps",
-			check_name="Check whether required_apps is well-formed",
+			check_name="required_apps Valid",
 			category=CATEGORY,
 			severity="Major",
 			result="Pass",
@@ -267,7 +263,7 @@ def check_required_apps(hooks_path: str) -> CheckResult:
 	if issues:
 		return CheckResult(
 			check_id="dep_required_apps",
-			check_name="Check whether required_apps is well-formed",
+			check_name="required_apps Valid",
 			category=CATEGORY,
 			severity="Major",
 			result="Warn",
@@ -278,7 +274,7 @@ def check_required_apps(hooks_path: str) -> CheckResult:
 
 	return CheckResult(
 		check_id="dep_required_apps",
-		check_name="Check whether required_apps is well-formed",
+		check_name="required_apps Valid",
 		category=CATEGORY,
 		severity="Major",
 		result="Pass",

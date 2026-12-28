@@ -254,9 +254,7 @@ class VirtualMachineMigration(Document):
 
 	def validate_aws_only(self):
 		if self.machine.cloud_provider != "AWS EC2":
-			frappe.throw(
-				"This feature is only available for servers hosted on AWS EC2. Please use an AWS EC2 server to continue."
-			)
+			frappe.throw("This feature is only available for AWS EC2")
 
 	def validate_existing_migration(self):
 		if existing := frappe.get_all(
@@ -540,10 +538,8 @@ class VirtualMachineMigration(Document):
 		"Update bind mount permissions"
 		# linux uid / gid might not be the same in the new machine
 		for mount in self.bind_mounts:
-			# Image layers under docker's data dir are owned by container uids, so only fix the top dir
-			recursive = "" if mount.source_mount_point.rstrip("/").endswith("/var/lib/docker") else "-R "
 			commands = [
-				f"chown {recursive}{mount.mount_point_owner}:{mount.mount_point_group} {mount.source_mount_point}",
+				f"chown -R {mount.mount_point_owner}:{mount.mount_point_group} {mount.source_mount_point}",
 				# The dependent service might have failed. Start it
 				f"systemctl start {mount.service}",
 			]
@@ -614,13 +610,10 @@ class VirtualMachineMigration(Document):
 			self.succeed()
 			return
 
-		# Steps like a recursive chown of the benches dir outlast the default queue's 5 minute timeout
 		frappe.enqueue_doc(
 			self.doctype,
 			self.name,
 			"execute_step",
-			queue="long",
-			timeout=3600,
 			step_name=next_step.name,
 			enqueue_after_commit=True,
 			at_front=True,

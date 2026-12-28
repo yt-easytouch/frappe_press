@@ -254,9 +254,7 @@ class LogicalReplicationBackup(Document):
 			return self.post_migrate_stage_status
 		if self.execution_stage == "Failover":
 			return self.failover_stage_status
-		frappe.throw(
-			"Invalid execution stage while getting stage status. Please retry the replication backup from the start."
-		)
+		frappe.throw("Invalid execution stage for getting stage status")
 		return None
 
 	@stage_status.setter
@@ -268,9 +266,7 @@ class LogicalReplicationBackup(Document):
 		elif self.execution_stage == "Failover":
 			self.failover_stage_status = value
 		else:
-			frappe.throw(
-				"Invalid execution stage while setting stage status. Please retry the replication backup from the start."
-			)
+			frappe.throw("Invalid execution stage for setting stage status.")
 
 	@property
 	def site_doc(self) -> "Site":
@@ -337,18 +333,14 @@ class LogicalReplicationBackup(Document):
 		try:
 			return json.loads(self.site_replication_config or "{}")
 		except json.JSONDecodeError:
-			frappe.throw(
-				"The site replication config is not valid JSON. Please correct the JSON and try again."
-			)
+			frappe.throw("Invalid site replication config JSON format.")
 
 	@property
 	def bench_replication_config_dict(self) -> dict:  # type: ignore[return-value]
 		try:
 			return json.loads(self.bench_replication_config or "{}")
 		except json.JSONDecodeError:
-			frappe.throw(
-				"The bench replication config is not valid JSON. Please correct the JSON and try again."
-			)
+			frappe.throw("Invalid bench replication config JSON format.")
 
 	def after_insert(self):
 		self.populate_server_infos()
@@ -708,9 +700,7 @@ class LogicalReplicationBackup(Document):
 			.get("gtid_current_pos", "")
 		)
 		if not self.initial_binlog_position_of_new_primary_db:
-			frappe.throw(
-				"Could not read the initial binlog position from the new master database server. Please ensure it is running and reachable, then retry."
-			)
+			frappe.throw("Failed to gather initial binlog position from new master database server")
 		self.save()
 		return StepStatus.Success
 
@@ -914,7 +904,7 @@ class LogicalReplicationBackup(Document):
 
 	def store_replication_config_of_bench(self, save: bool = True):
 		config = {}
-		common_site_config: dict = json.loads(self.release_group_doc.common_site_config)  # type: ignore[arg-type]
+		common_site_config: dict = json.loads(self.release_group_doc.common_site_config)
 		for key in REPLICATION_CONFIG_KEYS:
 			value = common_site_config.get(key)
 			if value is not None:

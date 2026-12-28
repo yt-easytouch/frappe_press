@@ -41,7 +41,7 @@ export function getLogsTab(forSite: boolean) {
 				{
 					label: 'Size',
 					fieldname: 'size',
-					class: 'text-ink-gray-6',
+					class: 'text-gray-600',
 					format(value) {
 						return `${value} kB`;
 					}

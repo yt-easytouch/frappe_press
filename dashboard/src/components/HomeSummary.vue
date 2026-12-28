@@ -9,12 +9,12 @@
 			</div>
 			<div class="mt-4">
 				<router-link
-					class="flex items-center justify-between rounded border-b px-2 py-2 hover:bg-surface-gray-1"
+					class="flex items-center justify-between rounded border-b px-2 py-2 hover:bg-gray-50"
 					v-for="site in sites"
 					:key="site.name"
 					:to="{ name: 'Site Detail', params: { name: site.name } }"
 				>
-					<div class="text-base text-ink-gray-9">
+					<div class="text-base text-gray-900">
 						{{ site.host_name || site.name }}
 					</div>
 					<div>

@@ -2,10 +2,10 @@
 # For license information, please see license.txt
 
 import frappe
+import sqlparse
 from frappe.utils import cint
 
 from press.agent import Agent
-from press.utils.sql import format_sql
 
 
 def execute(filters=None):
@@ -83,7 +83,9 @@ def get_data(filters):
 	rows = agent.post("database/processes", data=data)
 
 	for row in rows:
-		row["Info"] = format_sql(row["Info"] or "")
+		row["Info"] = sqlparse.format(
+			(row["Info"] or "").strip(), keyword_case="upper", reindent=True
+		)
 	return rows
 
 

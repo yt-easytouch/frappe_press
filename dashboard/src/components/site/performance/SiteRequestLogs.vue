@@ -68,7 +68,7 @@ export default {
 						label: 'CPU Time (seconds)',
 						fieldname: 'cpu_time',
 						width: 1,
-						class: 'text-ink-gray-6',
+						class: 'text-gray-600',
 						align: 'right',
 						format: (value) => value.toFixed(2),
 					},

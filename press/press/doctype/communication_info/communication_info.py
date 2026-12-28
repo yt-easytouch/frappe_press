@@ -9,7 +9,7 @@ from frappe.utils import validate_email_address, validate_phone_number
 from frappe.utils.caching import redis_cache
 
 COMMUNICATION_TYPE_LITERAL = Literal[
-	"General", "Billing", "Incident", "Server Activity", "Site Activity", "Marketplace", "Sales"
+	"General", "Billing", "Incident", "Server Activity", "Site Activity", "Marketplace"
 ]
 
 
@@ -29,9 +29,7 @@ class CommunicationInfo(Document):
 		parent: DF.Data
 		parentfield: DF.Data
 		parenttype: DF.Data
-		type: DF.Literal[
-			"General", "Billing", "Incident", "Server Activity", "Site Activity", "Marketplace", "Sales"
-		]
+		type: DF.Literal["General", "Billing", "Incident", "Server Activity", "Site Activity", "Marketplace"]
 		value: DF.Data
 	# end: auto-generated types
 
@@ -39,19 +37,13 @@ class CommunicationInfo(Document):
 
 	def validate(self):
 		if not self.parenttype or not self.parent:
-			frappe.throw(
-				"Communication info must be attached to a record. Please provide both 'parenttype' and 'parent'."
-			)
+			frappe.throw("parenttype and parent are required")
 
 		if self.parenttype not in ("Team", "Site", "Server"):
-			frappe.throw(
-				"Communication info can only be attached to a Team, Site, or Server. Please set 'parenttype' to one of these."
-			)
+			frappe.throw("parenttype must be one of 'Team', 'Site', 'Server'")
 
 		if self.channel == "Phone Call" and self.type != "Incident":
-			frappe.throw(
-				"The Phone Call channel can only be used for incident notifications. Please choose Email, or set the type to 'Incident'."
-			)
+			frappe.throw("Phone Call is available only for 'Incident'")
 
 		if self.channel == "Email":
 			validate_email_address(self.value, throw=True)
@@ -144,9 +136,7 @@ def update_communication_infos(  # noqa: C901
 	"""
 
 	if resource_type not in ("Team", "Site", "Server"):
-		frappe.throw(
-			"Communication info is only supported for a Team, Site, or Server. Please pass one of these as 'resource_type'."
-		)
+		frappe.throw("resource_type must be one of 'Team', 'Site', 'Server'")
 
 	# Remove values with empty value
 	values = [value for value in values if value.get("value")]
@@ -202,9 +192,7 @@ def update_communication_infos(  # noqa: C901
 	if resource_type == "Team":
 		billing_count = sum(1 for value in values if value.get("type") == "Billing")
 		if billing_count > 1:
-			frappe.throw(
-				"Only one billing email can be configured per team. Please keep a single billing email and remove the others."
-			)
+			frappe.throw("For Billing, only one email can be configured")
 
 	# Delete unwanted
 	if to_delete:

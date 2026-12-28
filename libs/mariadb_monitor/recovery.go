@@ -6,62 +6,11 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
-	"strconv"
-	"strings"
 	"syscall"
 	"time"
 )
 
-// systemdKillWhoFlag: "--kill-whom" was introduced in systemd 252;
-// older releases require "--kill-who".
-var systemdKillWhoFlag string
-
-func init() {
-	systemdKillWhoFlag = detectKillWhoFlag()
-	slog.Info("systemd kill flag detected", "flag", systemdKillWhoFlag)
-}
-
-func detectKillWhoFlag() string {
-	out, err := exec.Command("systemctl", "--version").Output()
-	if err != nil {
-		return "--kill-who=all" // safe default for older systemd
-	}
-	// First line is like: "systemd 249 (249.11-...)" or "systemd 254"
-	line := strings.SplitN(string(out), "\n", 2)[0]
-	fields := strings.Fields(line)
-	if len(fields) >= 2 {
-		if ver, err := strconv.Atoi(fields[1]); err == nil && ver >= 252 {
-			return "--kill-whom=all"
-		}
-	}
-	return "--kill-who=all"
-}
-
-const (
-	// Always drop the page cache after a recovery.
-	dropCachesMode = 1
-
-	// How long to wait for mariadbd processes to disappear after SIGKILL.
-	processDeathTimeout = 30 * time.Second
-
-	// Poll interval while waiting for mariadbd to disappear.
-	processDeathPoll = 200 * time.Millisecond
-
-	// How long to wait for mariadb to become reachable after start.
-	// InnoDB crash recovery on a large buffer pool can take several minutes.
-	mariadbReachableTimeout = 10 * time.Minute
-	mariadbReachablePoll    = 5 * time.Second
-)
-
-// resolveFrozenState returns the frozen flag and reason.
-func resolveFrozenState(frozen *frozenState) (bool, string) {
-	if frozen != nil {
-		return frozen.frozen, frozen.reason
-	}
-	return checkMachineFrozen()
-}
-
-func performRecovery(cfg Config, triggers []string, dbHealth DBHealth, creds MySQLCredentials, frozen *frozenState, wantCoredump bool) bool {
+func performRecovery(cfg Config, triggers []string, dbHealth DBHealth, creds MySQLCredentials, frozen *frozenState) bool {
 	slog.Error("recovery triggered",
 		"triggers", triggers,
 		"mariadb_reachable", dbHealth.Reachable,
@@ -69,52 +18,60 @@ func performRecovery(cfg Config, triggers []string, dbHealth DBHealth, creds MyS
 		"details", dbHealth.Details,
 	)
 
-	isFrozen, reason := resolveFrozenState(frozen)
-	if isFrozen {
-		slog.Warn("machine appears frozen, skipping coredump", "reason", reason)
-	} else if wantCoredump {
+	isFrozen := false
+	reason := ""
+	if frozen != nil {
+		isFrozen = frozen.frozen
+		reason = frozen.reason
+	} else {
+		isFrozen, reason = checkMachineFrozen()
+	}
+
+	if !isFrozen && shouldTakeCoredump(cfg, dbHealth, len(triggers)) {
 		if err := takeCoredump(cfg); err != nil {
 			slog.Warn("coredump failed, continuing with recovery", "error", err)
 		}
 	}
 
-	// Force-kill via systemd. If mariadbd were healthy enough to shut down
-	// gracefully, the monitor would not be in this code path.
-	killMariaDB()
-
-	if !waitForProcessDeath(processDeathTimeout) {
-		slog.Error("mariadbd processes still alive after force kill, hard-rebooting")
-		forceSystemReboot("mariadbd_kill_failed")
-		return true
+	if isFrozen {
+		slog.Warn("machine appears frozen, skipping graceful stop and killing mariadb directly", "reason", reason)
+		killMariaDB()
+	} else if !stopMariaDB(cfg.StopTimeout) {
+		killMariaDB()
 	}
 
-	reclaimMemory()
-
-	if !startMariaDB(creds) {
-		slog.Error("mariadb did not come back after start, hard-rebooting")
-		forceSystemReboot("mariadb_start_failed")
-		return true
-	}
+	reclaimMemory(cfg.DropCachesMode)
+	startMariaDB(creds)
 
 	return true
 }
 
-// killMariaDB asks systemd to SIGKILL every process in the mariadb unit.
-func killMariaDB() {
-	slog.Warn("force killing mariadb unit via systemctl kill --signal=SIGKILL")
+func stopMariaDB(timeout time.Duration) bool {
+	slog.Info("stopping mariadb via systemctl", "timeout", timeout)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "systemctl", "kill", "--signal=SIGKILL", systemdKillWhoFlag, "mariadb")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		slog.Warn("systemctl kill failed, falling back to direct SIGKILL",
-			"error", err, "output", string(out))
-		killMariaDBProcessesDirect()
+	cmd := exec.CommandContext(ctx, "systemctl", "stop", "mariadb")
+	output, err := cmd.CombinedOutput()
+
+	if ctx.Err() == context.DeadlineExceeded {
+		slog.Warn("systemctl stop mariadb timed out", "timeout", timeout)
+		return false
 	}
+
+	if err != nil {
+		slog.Warn("systemctl stop mariadb failed", "error", err, "output", string(output))
+		return false
+	}
+
+	slog.Info("mariadb stopped gracefully")
+	return true
 }
 
-func killMariaDBProcessesDirect() {
+func killMariaDB() {
+	slog.Warn("sending SIGKILL to mariadbd")
+
 	for _, pid := range findMariaDBProcessIDs() {
 		proc, err := os.FindProcess(pid)
 		if err != nil {
@@ -126,53 +83,30 @@ func killMariaDBProcessesDirect() {
 			slog.Info("sent SIGKILL to process", "pid", pid)
 		}
 	}
+
+	time.Sleep(2 * time.Second)
 }
 
-// waitForProcessDeath polls until no mariadbd/mysqld processes remain or
-// the deadline elapses.
-func waitForProcessDeath(timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
-	for {
-		pids := findMariaDBProcessIDs()
-		if len(pids) == 0 {
-			return true
-		}
-		if time.Now().After(deadline) {
-			slog.Warn("mariadbd processes still alive after deadline",
-				"pids", pids, "timeout", timeout)
-			return false
-		}
-		time.Sleep(processDeathPoll)
-	}
-}
+func reclaimMemory(dropMode int) {
+	slog.Info("reclaiming memory", "drop_caches_mode", dropMode)
 
-func reclaimMemory() {
-	slog.Info("reclaiming memory", "drop_caches_mode", dropCachesMode)
-
-	// Use syscall.Sync to avoid forking during memory pressure.
+	// Use syscall.Sync to avoid forking during memory pressure
 	syscall.Sync()
 
-	if err := os.WriteFile("/proc/sys/vm/drop_caches", []byte(fmt.Sprintf("%d", dropCachesMode)), 0644); err != nil {
+	if err := os.WriteFile("/proc/sys/vm/drop_caches", []byte(fmt.Sprintf("%d", dropMode)), 0644); err != nil {
 		slog.Warn("failed to drop caches", "error", err)
 	} else {
-		slog.Info("dropped caches", "mode", dropCachesMode)
+		slog.Info("dropped caches", "mode", dropMode)
+	}
+
+	if err := os.WriteFile("/proc/sys/vm/compact_memory", []byte("1"), 0644); err != nil {
+		slog.Debug("compact_memory not available", "error", err)
+	} else {
+		slog.Info("triggered memory compaction")
 	}
 }
 
-// startMariaDB clears any failed state and starts mariadb via systemd.
-// Returns true only if the unit started AND the daemon is reachable.
-func startMariaDB(creds MySQLCredentials) bool {
-	// Clear any failed state so systemd's start rate limiter does not refuse
-	// the start after several recoveries in a row.
-	resetCtx, resetCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer resetCancel()
-	if out, err := exec.CommandContext(resetCtx, "systemctl", "reset-failed", "mariadb").CombinedOutput(); err != nil {
-		slog.Warn("systemctl reset-failed mariadb returned an error",
-			"error", err, "output", string(out))
-	} else {
-		slog.Info("cleared mariadb failed state")
-	}
-
+func startMariaDB(creds MySQLCredentials) {
 	slog.Info("starting mariadb via systemctl")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -180,56 +114,21 @@ func startMariaDB(creds MySQLCredentials) bool {
 
 	cmd := exec.CommandContext(ctx, "systemctl", "start", "mariadb")
 	output, err := cmd.CombinedOutput()
+
 	if err != nil {
 		slog.Error("failed to start mariadb", "error", err, "output", string(output))
-		return false
+		return
 	}
 
-	slog.Info("mariadb started, verifying it becomes reachable")
+	slog.Info("mariadb started, verifying health")
 
-	deadline := time.Now().Add(mariadbReachableTimeout)
-	for time.Now().Before(deadline) {
+	for i := 0; i < 5; i++ {
+		time.Sleep(2 * time.Second)
 		if checkReachable(creds) {
 			slog.Info("mariadb is reachable after restart")
-			return true
+			return
 		}
-		time.Sleep(mariadbReachablePoll)
 	}
 
-	slog.Error("mariadb started but is not reachable", "timeout", mariadbReachableTimeout)
-	return false
-}
-
-// forceSystemReboot triggers an immediate, no-delay reboot via sysrq,
-// systemctl, and finally the reboot syscall as fallbacks.
-func forceSystemReboot(reason string) {
-	slog.Error("HARD REBOOT", "reason", reason)
-
-	syscall.Sync()
-
-	// Make sure sysrq is enabled.
-	if err := os.WriteFile("/proc/sys/kernel/sysrq", []byte("1"), 0644); err != nil {
-		slog.Warn("failed to enable sysrq", "error", err)
-	}
-
-	// 'b' = immediate reboot without syncing or unmounting.
-	if err := os.WriteFile("/proc/sysrq-trigger", []byte("b"), 0200); err != nil {
-		slog.Warn("sysrq reboot trigger failed, falling back to systemctl",
-			"error", err)
-	} else {
-		time.Sleep(2 * time.Second)
-	}
-
-	// Fallback 1: systemctl reboot --force --force (skips shutdown scripts).
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if out, err := exec.CommandContext(ctx, "systemctl", "reboot", "--force", "--force").CombinedOutput(); err != nil {
-		slog.Warn("systemctl reboot --force --force failed",
-			"error", err, "output", string(out))
-	}
-
-	// Fallback 2: the reboot(2) syscall.
-	if err := syscall.Reboot(syscall.LINUX_REBOOT_CMD_RESTART); err != nil {
-		slog.Error("reboot(2) syscall failed, giving up", "error", err)
-	}
+	slog.Warn("mariadb started but is not reachable (socket/TCP) after 10s")
 }

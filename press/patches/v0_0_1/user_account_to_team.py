@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 # Copyright (c) 2020, Frappe and contributors
 # For license information, please see license.txt
 
@@ -11,11 +12,8 @@ def execute():
 	frappe.reload_doc("press", "doctype", "team")
 	frappe.reload_doc("press", "doctype", "team_member")
 
-	UserAccout = frappe.qb.DocType("User Account")
-	user_accounts = (
-		frappe.qb.from_(UserAccout)
-		.select(UserAccout.user, UserAccout.account_key, UserAccout.creation)
-		.run(as_dict=True)
+	user_accounts = frappe.db.sql(
+		"SELECT user, account_key, creation FROM `tabUser Account`", as_dict=1
 	)
 	enabled_users = [d.name for d in frappe.db.get_all("User", {"enabled": 1}, ["name"])]
 
@@ -42,7 +40,7 @@ def execute():
 			account_request.request_key = d.account_key
 			account_request.email = d.user
 			account_request.team = d.user
-			account_request.role = "Press User"
+			account_request.role = "Press Admin"
 			account_request.creation = d.creation
 			account_request.insert()
 

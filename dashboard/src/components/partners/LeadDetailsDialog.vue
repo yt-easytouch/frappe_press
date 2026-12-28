@@ -1,11 +1,7 @@
 <template>
 	<Dialog v-model="show" :options="{ title: 'Lead Details', size: '2xl' }">
 		<template #body-content>
-			<LeadDetailsForm
-				@success="() => emit('success')"
-				:model-value="leadInfo"
-				@update:model-value="Object.assign(leadInfo, $event)"
-			/>
+			<LeadDetailsForm @success="() => emit('success')" v-model="leadInfo" />
 		</template>
 	</Dialog>
 </template>

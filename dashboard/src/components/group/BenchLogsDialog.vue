@@ -15,9 +15,7 @@
 							<lucide-arrow-left class="inline-block h-4 w-4" />
 						</template>
 					</Button>
-					<h2 class="ml-4 text-lg font-medium text-ink-gray-9">
-						{{ logName }}
-					</h2>
+					<h2 class="ml-4 text-lg font-medium text-gray-900">{{ logName }}</h2>
 					<div class="!ml-auto flex gap-2">
 						<Button @click="log.reload()" :loading="log.loading">
 							<template #icon>
@@ -34,8 +32,7 @@
 				</div>
 				<div class="mt-4">
 					<div
-						ref="logBody"
-						class="h-[34rem] overflow-scroll rounded border border-outline-gray-1 bg-gray-900 px-2.5 py-2 text-sm text-ink-gray-2"
+						class="h-[34rem] overflow-scroll rounded border border-gray-100 bg-gray-900 px-2.5 py-2 text-sm text-gray-200"
 					>
 						<pre>{{
 							log.loading ? 'Loading...' : log?.data[logName] || 'No output'
@@ -48,24 +45,20 @@
 </template>
 
 <script setup>
-import { createResource } from 'frappe-ui'
-import { defineProps, h, ref, watch } from 'vue'
-import LucideSparkleIcon from '~icons/lucide/sparkle'
-import router from '../../router'
-import { date } from '../../utils/format'
-import ObjectList from '../ObjectList.vue'
+import { createResource } from 'frappe-ui';
+import { defineProps, h, ref } from 'vue';
+import LucideSparkleIcon from '~icons/lucide/sparkle';
+import ObjectList from '../ObjectList.vue';
+import { date } from '../../utils/format';
+import router from '../../router';
 
 const props = defineProps({
 	bench: String,
-	// a deep link (the 500 page's error log link) names one log, so open it
-	// straight away instead of showing the list first
-	initialLog: String,
-})
+});
 
-const show = ref(true)
-const logName = ref(props.initialLog ?? '')
-const showLog = ref(Boolean(props.initialLog))
-const logBody = ref(null)
+const show = ref(true);
+const logName = ref('');
+const showLog = ref(false);
 
 const log = createResource({
 	url: 'press.api.bench.log',
@@ -74,25 +67,12 @@ const log = createResource({
 			name: `bench-${props.bench?.split('-')[1]}`,
 			bench: props.bench,
 			log: logName.value,
-		}
+		};
 	},
-})
-
-// newest entries are at the end, and these files run to megabytes. Watching
-// both the element and the data covers the deep link, where the response can
-// arrive before the dialog body mounts.
-watch(
-	[logBody, () => log.data],
-	() => {
-		if (logBody.value) logBody.value.scrollTop = logBody.value.scrollHeight
-	},
-	{ flush: 'post' },
-)
-
-if (showLog.value) log.fetch()
+});
 
 const navigateToLogBrowser = () => {
-	show.value = false
+	show.value = false;
 	router.push({
 		name: 'Log Browser',
 		params: {
@@ -100,8 +80,8 @@ const navigateToLogBrowser = () => {
 			docName: props.bench,
 			logId: logName.value,
 		},
-	})
-}
+	});
+};
 
 const listOptions = ref({
 	resource() {
@@ -111,16 +91,16 @@ const listOptions = ref({
 				return {
 					name: `bench-${props.bench?.split('-')[1]}`,
 					bench: props.bench,
-				}
+				};
 			},
 			cache: ['BenchLogs', props.bench],
 			auto: true,
-		}
+		};
 	},
 	onRowClick(row) {
-		logName.value = row.name
-		showLog.value = true
-		log.fetch()
+		logName.value = row.name;
+		showLog.value = true;
+		log.fetch();
 	},
 	columns: [
 		{
@@ -130,16 +110,16 @@ const listOptions = ref({
 		{
 			label: 'Size',
 			fieldname: 'size',
-			class: 'text-ink-gray-6',
+			class: 'text-gray-600',
 			format(value) {
-				return `${value} kB`
+				return `${value} kB`;
 			},
 		},
 		{
 			label: 'Created On',
 			fieldname: 'created',
 			format(value) {
-				return value ? date(value, 'lll') : ''
+				return value ? date(value, 'lll') : '';
 			},
 		},
 	],
@@ -150,13 +130,13 @@ const listOptions = ref({
 			},
 			label: 'View in Log Browser',
 			onClick: () => {
-				show.value = false
+				show.value = false;
 				router.push({
 					name: 'Log Browser',
 					params: { mode: 'bench', docName: props.bench },
-				})
+				});
 			},
 		},
 	],
-})
+});
 </script>

@@ -1,13 +1,8 @@
 import { h } from 'vue';
 import router from '../router';
 import { getDocResource } from '../utils/resource';
-
-import {
-	markAllNotificationsAsRead,
-	unreadNotificationsCount,
-} from '../data/notifications';
-
-import { Tooltip } from 'frappe-ui';
+import { unreadNotificationsCount } from '../data/notifications';
+import { Tooltip, frappeRequest } from 'frappe-ui';
 import { icon } from '../utils/components';
 import { getTeam } from '../data/team';
 import { toast } from 'vue-sonner';
@@ -70,7 +65,9 @@ export default {
 					},
 					async onClick() {
 						toast.promise(
-							markAllNotificationsAsRead.submit(),
+							frappeRequest({
+								url: '/api/method/press.api.notifications.mark_all_notifications_as_read',
+							}),
 							{
 								success: () => {
 									notifications.reload();
@@ -124,7 +121,7 @@ export default {
 				width: '40rem',
 				component({ row }) {
 					return h('div', {
-						class: 'truncate text-base text-ink-gray-6',
+						class: 'truncate text-base text-gray-600',
 						// replace all html tags except <b>
 						innerHTML: row.message
 							.replace(/<(?!\/?b\b)[^>]*>/g, '')

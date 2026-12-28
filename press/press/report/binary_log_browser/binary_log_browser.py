@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import frappe
 import pytz
+import sqlparse
 from frappe.core.doctype.access_log.access_log import make_access_log
 from frappe.utils import (
 	get_datetime,
@@ -12,7 +13,6 @@ from frappe.utils import (
 )
 
 from press.agent import Agent
-from press.utils.sql import format_sql
 
 try:
 	from frappe.utils import convert_utc_to_user_timezone
@@ -73,7 +73,7 @@ def get_data(filters):
 		rows = agent.post(f"database/binary/logs/{file}", data=data)
 		for row in rows or []:
 			if filters.format_queries:
-				row["query"] = format_sql(row["query"])
+				row["query"] = sqlparse.format(row["query"].strip(), keyword_case="upper", reindent=True)
 			row["timestamp"] = get_datetime_str(convert_utc_to_user_timezone(get_datetime(row["timestamp"])))
 			results.append(row)
 
