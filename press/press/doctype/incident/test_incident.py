@@ -457,6 +457,21 @@ class TestIncident(FrappeTestCase):
 		incident.reload()
 		self.assertEqual(incident.status, "Validating")
 
+	def test_validate_incidents_continues_after_one_incident_fails(self):
+		old = frappe.utils.add_to_date(frappe.utils.now_datetime(), days=-1)
+		incidents = [frappe._dict(name="first", creation=old), frappe._dict(name="second", creation=old)]
+		first, second = Mock(), Mock()
+		first.confirm.side_effect = Exception("Monitor server is not reachable")
+		module = "press.press.doctype.incident.incident"
+		with (
+			patch(f"{module}.frappe.get_all", return_value=incidents),
+			patch(f"{module}.Incident", side_effect=[first, second]),
+			patch(f"{module}.log_error") as mock_log_error,
+		):
+			validate_incidents()
+		mock_log_error.assert_called_once()
+		second.confirm.assert_called_once()
+
 	@patch(
 		"press.press.doctype.incident.test_incident.MockTwilioCallList.create",
 		wraps=MockTwilioCallList("completed").create,
