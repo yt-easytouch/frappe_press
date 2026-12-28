@@ -1355,7 +1355,7 @@ export default {
 											$team.name === site.doc.team &&
 											!$team.doc.is_desk_user
 										) {
-											return []
+											return [totpCodeField]
 										}
 
 										const defaultSuggestions = [
