@@ -4278,6 +4278,13 @@ class Server(BaseServer):
 			else:
 				background_workers, gunicorn_workers = 24, 48
 
+			max_gunicorn_workers, max_background_workers = frappe.db.get_value(
+				"Release Group", bench.group, ["max_gunicorn_workers", "max_background_workers"]
+			)
+			# 0 means the group has no limit
+			gunicorn_workers = min(gunicorn_workers, max_gunicorn_workers or gunicorn_workers)
+			background_workers = min(background_workers, max_background_workers or background_workers)
+
 			if (bench.background_workers, bench.gunicorn_workers) != (
 				background_workers,
 				gunicorn_workers,
