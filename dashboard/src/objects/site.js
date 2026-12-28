@@ -1,4 +1,9 @@
-import { Badge, createListResource, createResource, LoadingIndicator } from 'frappe-ui'
+import {
+	Badge,
+	createListResource,
+	createResource,
+	LoadingIndicator,
+} from 'frappe-ui'
 import { defineAsyncComponent, h } from 'vue'
 import { toast } from 'vue-sonner'
 import ArrowLeftRightIcon from '~icons/lucide/arrow-left-right'
@@ -13,7 +18,7 @@ import { confirmDialog, icon, renderDialog } from '../utils/components'
 import { isMobile } from '../utils/device'
 import { date, escapeHtml } from '../utils/format'
 import { getDocResource } from '../utils/resource'
-import { openInNewTab } from '../utils/site'
+import { loginWith2FA, openInNewTab, totpCodeField } from '../utils/site'
 import { getToastErrorMessage } from '../utils/toast'
 import { getFrappeUpdateBanner, getUpsellBanner } from './common'
 import { getAppsTab } from './common/apps'
@@ -931,8 +936,9 @@ export default {
 																							row.source_hash.slice(0, 7),
 																						variant: 'ghost',
 																						class: 'font-mono',
-																						link: `${row.diff_url.split('/compare')[0]
-																							}/commit/${row.source_hash}`,
+																						link: `${
+																							row.diff_url.split('/compare')[0]
+																						}/commit/${row.source_hash}`,
 																					}
 																				},
 																			},
@@ -947,8 +953,9 @@ export default {
 																							row.destination_hash.slice(0, 7),
 																						variant: 'ghost',
 																						class: 'font-mono',
-																						link: `${row.diff_url.split('/compare')[0]
-																							}/commit/${row.destination_hash}`,
+																						link: `${
+																							row.diff_url.split('/compare')[0]
+																						}/commit/${row.destination_hash}`,
 																					}
 																				},
 																			},
@@ -1317,7 +1324,7 @@ export default {
 						const login = site.doc.additional_system_user_created
 							? site.loginAsTeam
 							: site.loginAsAdmin
-						openInNewTab(login.submit({ reason: '' }))
+						loginWith2FA(login)
 					},
 				},
 				{
@@ -1344,12 +1351,14 @@ export default {
 									title: 'Login as Administrator',
 									message: `Are you sure you want to login as administrator on the site <b>${site.doc?.name}</b>?`,
 									fields: (() => {
-										if ($team.name === site.doc.team && !$team.doc.is_desk_user) {
+										if (
+											$team.name === site.doc.team &&
+											!$team.doc.is_desk_user
+										) {
 											return []
 										}
 
 										const defaultSuggestions = [
-
 											'Fixed POS Prints',
 											'Update on item prices',
 											'Fixed POS system linked',
@@ -1370,18 +1379,27 @@ export default {
 										const buildOptions = () => {
 											let storedReasons = []
 											try {
-												const stored = localStorage.getItem('admin_login_reasons')
+												const stored = localStorage.getItem(
+													'admin_login_reasons',
+												)
 												storedReasons = stored ? JSON.parse(stored) : []
 											} catch (e) {
 												// ignore
 											}
-											const allSuggestions = Array.from(new Set([...defaultSuggestions, ...storedReasons]))
+											const allSuggestions = Array.from(
+												new Set([...defaultSuggestions, ...storedReasons]),
+											)
 											suggestedReasonField.options = [
 												{ label: 'Select a suggestion...', value: '' },
 												...allSuggestions.map((r) => ({ label: r, value: r })),
 												{ label: 'Write custom reason...', value: 'custom' },
 												...(storedReasons.length > 0
-													? [{ label: '❌ Clear saved reasons history', value: 'clear_history' }]
+													? [
+															{
+																label: '❌ Clear saved reasons history',
+																value: 'clear_history',
+															},
+														]
 													: []),
 											]
 										}
@@ -1402,7 +1420,10 @@ export default {
 													values.suggested_reason = ''
 													buildOptions()
 												}
-												return !values.suggested_reason || values.suggested_reason === 'custom'
+												return (
+													!values.suggested_reason ||
+													values.suggested_reason === 'custom'
+												)
 											},
 										}
 
@@ -1411,10 +1432,17 @@ export default {
 											fieldname: 'save_to_local',
 											type: 'checkbox',
 											default: true,
-											condition: (values) => !values.suggested_reason || values.suggested_reason === 'custom',
+											condition: (values) =>
+												!values.suggested_reason ||
+												values.suggested_reason === 'custom',
 										}
 
-										return [suggestedReasonField, reasonField, saveToLocalStorageField]
+										return [
+											suggestedReasonField,
+											reasonField,
+											saveToLocalStorageField,
+											totpCodeField,
+										]
 									})(),
 									onSuccess: ({ hide, values }) => {
 										let finalReason = values.suggested_reason
@@ -1432,16 +1460,25 @@ export default {
 										}
 
 										// Save custom reason to local storage if save_to_local is true
-										if (values.save_to_local && values.suggested_reason === 'custom' && finalReason) {
+										if (
+											values.save_to_local &&
+											values.suggested_reason === 'custom' &&
+											finalReason
+										) {
 											try {
 												let stored = localStorage.getItem('admin_login_reasons')
 												let storedReasons = stored ? JSON.parse(stored) : []
 												const trimmed = finalReason.trim()
 												if (trimmed) {
-													storedReasons = storedReasons.filter((r) => r !== trimmed)
+													storedReasons = storedReasons.filter(
+														(r) => r !== trimmed,
+													)
 													storedReasons.unshift(trimmed)
 													storedReasons = storedReasons.slice(0, 10)
-													localStorage.setItem('admin_login_reasons', JSON.stringify(storedReasons))
+													localStorage.setItem(
+														'admin_login_reasons',
+														JSON.stringify(storedReasons),
+													)
 												}
 											} catch (e) {
 												// ignore
@@ -1449,7 +1486,10 @@ export default {
 										}
 
 										return openInNewTab(
-											site.loginAsAdmin.submit({ reason: finalReason }),
+											site.loginAsAdmin.submit({
+												reason: finalReason,
+												totp_code: values.totp_code,
+											}),
 										).then(() => hide())
 									},
 								})

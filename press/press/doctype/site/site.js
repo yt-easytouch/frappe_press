@@ -542,12 +542,27 @@ ${r.message.error}
 })
 
 function login_as_admin(site_name, reason = null) {
+	frappe.prompt(
+		{
+			label: __('2FA code from your authenticator app'),
+			fieldname: 'totp_code',
+			fieldtype: 'Data',
+			reqd: 1,
+		},
+		(values) => call_login(site_name, reason, values.totp_code),
+		__('Enter your 2FA code'),
+		__('Login'),
+	)
+}
+
+function call_login(site_name, reason, totp_code) {
 	frappe
 		.call({
 			method: 'press.api.site.login',
 			args: {
 				name: site_name,
 				reason: reason,
+				totp_code: totp_code,
 			},
 		})
 		.then(
