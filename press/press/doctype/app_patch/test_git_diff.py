@@ -55,6 +55,20 @@ class TestBinaryDiff(unittest.TestCase):
 		with open(os.path.join(bench, "logo.png"), "rb") as f:
 			self.assertEqual(f.read(), PNG)
 
+	def test_a_file_with_crlf_line_endings_keeps_them_and_the_patch_applies(self):
+		base = self.commit({"so.csv": b"Yes,Haa\r\nNo,Maya\r\n"})
+		head = self.commit({"so.csv": b"Yes,Haa\r\nNo,Maya\r\nSave,Kaydi\r\n"})
+		patch = binary_diff(f"file://{self.source}", base, head)
+		self.assertIn(" No,Maya\r\n+Save,Kaydi\r\n", patch)
+
+		bench = os.path.join(self.directory.name, "bench")
+		git(self.directory.name, "clone", "--quiet", self.source, bench)
+		git(bench, "checkout", "--quiet", base)
+		subprocess.run(["git", "-C", bench, "apply", "-"], input=patch.encode(), check=True)
+
+		with open(os.path.join(bench, "so.csv"), "rb") as f:
+			self.assertEqual(f.read(), b"Yes,Haa\r\nNo,Maya\r\nSave,Kaydi\r\n")
+
 	def test_a_commit_missing_from_the_repository_fails_with_git_s_message(self):
 		with self.assertRaisesRegex(GitDiffError, "git fetch failed"):
 			binary_diff(f"file://{self.source}", self.base, "f" * 40)
