@@ -152,10 +152,10 @@
 											<div
 												class="ml-2 text-sm leading-3 text-ink-gray-6"
 												v-if="
-											currentPlan &&
-											currentPlan.support_included &&
-											!currentPlan.is_trial_plan
-											"
+													currentPlan &&
+													currentPlan.support_included &&
+													!currentPlan.is_trial_plan
+												"
 											>
 												<Tooltip text="Product support included">
 													<lucide-badge-check class="h-4 w-4" />
@@ -240,9 +240,11 @@
 						<div>
 							<div class="mt-2 flex justify-between">
 								<div class="text-sm text-ink-gray-6">
-									{{ currentUsageLoading
+									{{
+										currentUsageLoading
 											? '—'
-											: formatBytes(currentUsage.storage) }}
+											: formatBytes(currentUsage.storage)
+									}}
 									<template
 										v-if="currentPlan && !$site.doc.is_dedicated_server"
 									>
@@ -291,9 +293,11 @@
 						<div>
 							<div class="mt-2 flex justify-between">
 								<div class="text-sm text-ink-gray-6">
-									{{ currentUsageLoading
+									{{
+										currentUsageLoading
 											? '—'
-											: formatBytes(currentUsage.database) }}
+											: formatBytes(currentUsage.database)
+									}}
 									<template
 										v-if="currentPlan && !$site.doc.is_dedicated_server"
 									>
@@ -374,7 +378,7 @@ import { defineAsyncComponent, h } from 'vue'
 import { toast } from 'vue-sonner'
 import InfoIcon from '~icons/lucide/info'
 import { renderDialog } from '../utils/components'
-import { openInNewTab, trialDays } from '../utils/site'
+import { loginWith2FA, trialDays } from '../utils/site'
 import { getToastErrorMessage } from '../utils/toast'
 import AlertBanner from './AlertBanner.vue'
 import BenchActionsDropdown from './BenchActionsDropdown.vue'
@@ -437,11 +441,11 @@ export default {
 			return this.$format.bytes(v, 2, 2)
 		},
 		loginAsAdmin() {
-			openInNewTab(this.$site.loginAsAdmin.submit({ reason: '' }))
+			loginWith2FA(this.$site.loginAsAdmin)
 		},
 		loginAsTeam() {
 			if (this.$site.doc?.additional_system_user_created) {
-				openInNewTab(this.$site.loginAsTeam.submit({ reason: '' }))
+				loginWith2FA(this.$site.loginAsTeam)
 			} else {
 				this.loginAsAdmin()
 			}

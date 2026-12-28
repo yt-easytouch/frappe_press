@@ -1,3 +1,4 @@
+import { confirmDialog } from './components'
 import { dayjsLocal } from './dayjs'
 import { plural } from './format'
 
@@ -72,6 +73,33 @@ export function validateSubdomain(subdomain) {
 
 // Opens the tab within the click so the popup blocker allows it, then loads
 // the URL once the (sometimes slow) login request resolves.
+// The 6-digit code field that every Login as Administrator dialog asks for.
+export const totpCodeField = {
+	label: '2FA code from your authenticator app',
+	fieldname: 'totp_code',
+	type: 'text',
+	autocomplete: 'one-time-code',
+	inputmode: 'numeric',
+	maxlength: 6,
+}
+
+// Ask for the user's 2FA code, then log in to the site with `login` (a site resource).
+export function loginWith2FA(login, args = {}) {
+	confirmDialog({
+		title: 'Enter your 2FA code',
+		message:
+			'Logging in to a site as Administrator needs the 6-digit code from your authenticator app.',
+		fields: [totpCodeField],
+		primaryAction: {
+			label: 'Login',
+			onClick: ({ hide, values }) =>
+				openInNewTab(
+					login.submit({ reason: '', ...args, totp_code: values.totp_code }),
+				).then(() => hide()),
+		},
+	})
+}
+
 export function openInNewTab(urlPromise) {
 	const tab = window.open('', '_blank')
 	if (tab) {

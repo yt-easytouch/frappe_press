@@ -7,8 +7,7 @@ import FCLogo from '@/components/icons/FCLogo.vue'
 import { getActiveSites } from '@/data/sites'
 import { getTeam } from '@/data/team'
 import { getDocResource } from '@/utils/resource'
-import { openInNewTab, trialDays } from '@/utils/site'
-import { getToastErrorMessage } from '@/utils/toast'
+import { loginWith2FA, trialDays } from '@/utils/site'
 
 defineOptions({ name: 'Quickstart' })
 
@@ -73,14 +72,8 @@ const openSite = (site) => {
 			? doc.loginAsTeam
 			: doc.loginAsAdmin
 
-		loadingSite.value = site.name
-		openInNewTab(login.submit({ reason: '' }))
-			.catch((e) => {
-				toast.error(getToastErrorMessage(e, 'Failed to set up site'))
-			})
-			.finally(() => {
-				loadingSite.value = null
-			})
+		// The dialog asks for the 2FA code and shows any login error itself.
+		loginWith2FA(login)
 		return
 	}
 
@@ -104,11 +97,13 @@ onMounted(() => {
 		</h2>
 
 		<p class="mt-1 text-p-base text-ink-gray-5 mb-8">
-			{{ sites.length
+			{{
+				sites.length
 					? 'Select a site or continue to Frappe Cloud.'
 					: canCreateProductTrial
 						? 'Continue to Frappe Cloud or create a new trial site.'
-						: 'Continue to Frappe Cloud.' }}
+						: 'Continue to Frappe Cloud.'
+			}}
 		</p>
 
 		<template v-if="sitesResource.list.loading">
@@ -169,7 +164,7 @@ onMounted(() => {
 		</Button>
 
 		<div
-			class="flex justify-center gap-2 pt-4  text-ink-gray-5"
+			class="flex justify-center gap-2 pt-4 text-ink-gray-5"
 			:class="sites.length ? '' : 'border-t'"
 		>
 			<a
