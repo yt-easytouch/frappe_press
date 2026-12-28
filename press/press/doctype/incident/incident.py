@@ -1025,8 +1025,12 @@ def validate_incidents():
 		if frappe.utils.now_datetime() - incident_dict.creation > timedelta(
 			seconds=get_confirmation_threshold_duration()
 		):
-			incident = Incident("Incident", incident_dict.name)
-			incident.confirm()
+			try:
+				incident = Incident("Incident", incident_dict.name)
+				incident.confirm()
+			except Exception:
+				# One incident that fails must not stop the others
+				log_error(f"Error while validating incident {incident_dict.name}")
 
 
 def resolve_incidents():
