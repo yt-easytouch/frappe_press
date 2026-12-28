@@ -5478,6 +5478,17 @@ def process_move_site_to_bench_job_update(job):
 	if job.status == "Success":
 		site = Site("Site", job.site)
 		site.reset_previous_status(fix_broken=True)
+		resolve_fatal_site_update_after_move(job)
+
+
+def resolve_fatal_site_update_after_move(job):
+	"""Let auto updates pick the site again, once a later move has migrated it successfully."""
+	fatal_update = frappe.db.get_value("Site", job.site, "fatal_site_update")
+	if not fatal_update:
+		return
+	failed_at = frappe.db.get_value("Site Update", fatal_update, "creation")
+	if failed_at and frappe.utils.get_datetime(job.creation) > failed_at:
+		frappe.get_doc("Site Update", fatal_update).set_cause_of_failure_is_resolved()
 
 
 def update_records_for_rename(job):
